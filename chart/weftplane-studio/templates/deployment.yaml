@@ -1,0 +1,181 @@
+{{- if and .Values.executor.enabled (ne (int .Values.replicaCount) 1) }}
+{{- fail "executor.enabled requires replicaCount=1: the §5.2 run driver is a single-writer loop (LOW-4)" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "weftplane-studio.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "weftplane-studio.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "weftplane-studio.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "weftplane-studio.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Values.serviceAccount.name | default (include "weftplane-studio.fullname" .) }}
+      # Studio issues no API-server calls: no RBAC rules at all. The SA
+      # token is not automounted; when gateway.url is set it is projected
+      # explicitly (audience weftplane-gateway) as the gateway exchange
+      # credential. The Core service principal below is the only other
+      # credential (kubelet-resolved secretKeyRef).
+      automountServiceAccountToken: false
+      securityContext: # pod-level hardening; matches distroless nonroot UID/GID
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ .Chart.Name }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default (printf "v%s" .Chart.AppVersion) }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: api
+              containerPort: {{ .Values.apiPort }}
+              protocol: TCP
+            - name: ops
+              containerPort: {{ .Values.opsPort }}
+              protocol: TCP
+          env:
+            # Ports; the process, service, and probes agree.
+            - name: STUDIO_API_PORT
+              value: {{ .Values.apiPort | quote }}
+            - name: STUDIO_OPS_PORT
+              value: {{ .Values.opsPort | quote }}
+            - name: STUDIO_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "database.existingSecret is required" .Values.database.existingSecret }}
+                  key: {{ .Values.database.secretKey }}
+            {{- with .Values.core.servicePrincipal.existingSecret }}
+            - name: STUDIO_SERVICE_PRINCIPAL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: {{ $.Values.core.servicePrincipal.key }}
+            {{- end }}
+            {{- with .Values.core.url }}
+            - name: STUDIO_CORE_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.core.jwksURL }}
+            - name: STUDIO_CORE_JWKS_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.gateway.url }}
+            - name: STUDIO_GATEWAY_URL
+              value: {{ . | quote }}
+            - name: STUDIO_GATEWAY_CREDENTIAL_FILE
+              value: {{ $.Values.gateway.tokenPath | quote }}
+            {{- end }}
+            {{- if .Values.executor.enabled }}
+            - name: STUDIO_EXECUTOR_ENABLED
+              value: "true"
+            {{- with .Values.executor.evalModel }}
+            - name: STUDIO_EVAL_MODEL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            - name: STUDIO_JWT_AUDIENCE
+              value: {{ .Values.config.jwtAudience | quote }}
+            - name: STUDIO_REDACTION_RULESET
+              value: {{ .Values.config.redactionRuleset | quote }}
+            {{- with .Values.config.roleCapabilities }}
+            - name: STUDIO_ROLE_CAPABILITIES
+              value: {{ . | quote }}
+            {{- end }}
+            - name: STUDIO_RUN_CONCURRENCY_DEFAULT
+              value: {{ .Values.config.runConcurrencyDefault | quote }}
+            - name: STUDIO_RUN_CONCURRENCY_CAP
+              value: {{ .Values.config.runConcurrencyCap | quote }}
+            - name: STUDIO_WORKSPACE_SANDBOX_LIMIT
+              value: {{ .Values.config.workspaceSandboxLimit | quote }}
+            - name: STUDIO_SANDBOX_TTL_DEFAULT
+              value: {{ .Values.config.sandboxTTLDefault | quote }}
+            - name: STUDIO_SANDBOX_TTL_MAX
+              value: {{ .Values.config.sandboxTTLMax | quote }}
+            - name: STUDIO_BUDGET_TOKEN_CAP_DEFAULT
+              value: {{ .Values.config.budgetTokenCapDefault | quote }}
+            - name: STUDIO_BUDGET_COST_CAP_MICROS_DEFAULT
+              value: {{ .Values.config.budgetCostCapMicrosDefault | quote }}
+            - name: STUDIO_CASE_TIMEOUT
+              value: {{ .Values.config.caseTimeout | quote }}
+            - name: STUDIO_STORE_TRANSCRIPTS
+              value: {{ .Values.config.storeTranscripts | quote }}
+            - name: STUDIO_COOKIE_SECURE
+              value: {{ .Values.config.cookieSecure | quote }}
+            - name: STUDIO_PICKUP_ENABLED
+              value: {{ .Values.config.pickupEnabled | quote }}
+            {{- with .Values.config.staticDir }}
+            - name: STUDIO_STATIC_DIR
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.tls.existingSecret }}
+            - name: STUDIO_TLS_CERT
+              value: /etc/weftplane/studio-tls/{{ $.Values.tls.certKey }}
+            - name: STUDIO_TLS_KEY
+              value: /etc/weftplane/studio-tls/{{ $.Values.tls.keyKey }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.probes.livenessPath }}
+              port: ops
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.probes.readinessPath }}
+              port: ops
+          {{- if or .Values.tls.existingSecret .Values.gateway.url }}
+          volumeMounts:
+            {{- with .Values.tls.existingSecret }}
+            - name: tls
+              mountPath: /etc/weftplane/studio-tls
+              readOnly: true
+            {{- end }}
+            {{- with .Values.gateway.url }}
+            - name: gateway-token
+              # tokenPath is the credential FILE the env names; a projected
+              # volume renders its sources as files inside the mount
+              # directory, so mount the dirname and name the file base().
+              mountPath: {{ $.Values.gateway.tokenPath | dir }}
+              readOnly: true
+            {{- end }}
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      {{- if or .Values.tls.existingSecret .Values.gateway.url }}
+      volumes:
+        {{- with .Values.tls.existingSecret }}
+        - name: tls
+          secret:
+            secretName: {{ . }}
+        {{- end }}
+        {{- with .Values.gateway.url }}
+        # Projected SA token (audience weftplane-gateway, kubelet-rotated
+        # within expirationSeconds): the studio identity-class credential
+        # the gateway TokenReviews. automountServiceAccountToken stays
+        # false — no default-token mount, this explicit projection only.
+        - name: gateway-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ $.Values.gateway.audience }}
+                  expirationSeconds: 3600
+                  path: {{ $.Values.gateway.tokenPath | base }}
+        {{- end }}
+      {{- end }}

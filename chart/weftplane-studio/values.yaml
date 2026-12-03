@@ -1,0 +1,136 @@
+replicaCount: 2
+
+image:
+  repository: ghcr.io/weftplane/weftplane-studio
+  tag: "" # defaults to v-prefixed .Chart.AppVersion
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Ports per docs/design-studio.md: 9447 = TLS REST API (+ /openapi.json),
+# 8082 = ops (/healthz /readyz /metrics) — the only unauthenticated
+# surfaces.
+apiPort: 9447
+opsPort: 8082
+
+service:
+  type: ClusterIP
+  apiPort: 9447
+  opsPort: 8082
+
+serviceAccount:
+  create: true
+  # The SA NAME is the gateway's studio identity class (peer allowlist
+  # "sa/<name>", any namespace): the projected token the gateway leg
+  # presents must come from an SA named `studio`. No RBAC rules ride it
+  # (Studio issues no API-server calls) — the name is the identity.
+  name: studio
+
+# TLS terminating on the API port: cert/key from a pre-provisioned
+# secret. Leave empty for a plaintext dev posture — the process REFUSES
+# to serve in-cluster without TLS material (fail fast at startup).
+tls:
+  existingSecret: ""
+  certKey: tls.crt
+  keyKey: tls.key
+
+database:
+  # DSN Secret (ESO-managed; never a plain value). The DSN role owns
+  # exactly the studio schema — see chart/README.md for the one-time
+  # role/schema provisioning.
+  existingSecret: ""
+  secretKey: url
+
+core:
+  # Core C1 base URL: sessions/JWKS, catalog proxy, publish, sandbox
+  # route. REQUIRED in-cluster (the process fails fast without it);
+  # unset is a dev posture where authn fails closed.
+  url: ""
+  # Defaults to <core.url>/.well-known/jwks.json when unset.
+  jwksURL: ""
+  # sa/studio credential, kubelet-resolved via secretKeyRef. The studio
+  # ServiceAccount has NO Secret/ConfigMap/CRD verbs — the credential is
+  # injected as env, never read through the Secret API.
+  servicePrincipal:
+    existingSecret: ""
+    key: credential
+
+gateway:
+  # Gateway C8 base URL (token exchange + infer). Unset = run/judge
+  # surfaces disabled.
+  url: ""
+  # The credential for the exchange is a projected service-account token
+  # (kubelet-rotated; the token file is re-read per request so rotation
+  # lands without a restart). audience weftplane-gateway is what the
+  # gateway's TokenReview expects. Mounted when gateway.url is set.
+  audience: weftplane-gateway
+  tokenPath: /var/run/secrets/weftplane/gateway-token
+
+# §5.2 run lifecycle executor. Enabling requires core.url +
+# core.servicePrincipal.existingSecret (the sandbox route and lease
+# credentials ride the Core principal) and gateway.url (the §4.5 eval
+# sessions) — the boot fail-fasts otherwise. The run driver is a
+# single-writer loop: replicaCount MUST stay 1 (the template refuses to
+# render otherwise).
+executor:
+  enabled: false
+  # Model the eval sessions ride (STUDIO_EVAL_MODEL): the gateway routes
+  # it under the workspace policy; the boot fail-fasts when the executor
+  # is enabled without it.
+  evalModel: ""
+
+config:
+  # Audience accepted on access JWTs (Core mints aud=weftplane-core).
+  jwtAudience: weftplane-core
+  # Role→capability table as JSON — shipped as data so ratification
+  # cannot require a code change. Empty = built-in alpha mapping
+  # (viewer → read; author/deployer → drafts+evalsets+runs+transcripts;
+  # publisher → + publish).
+  roleCapabilities: ""
+  # Versioned Lens redaction ruleset reference.
+  redactionRuleset: 1
+  runConcurrencyDefault: 4
+  runConcurrencyCap: 16
+  # Per-workspace concurrent sandboxes (max 16).
+  workspaceSandboxLimit: 3
+  sandboxTTLDefault: 2h
+  sandboxTTLMax: 8h
+  budgetTokenCapDefault: "200000"
+  budgetCostCapMicrosDefault: "5000000"
+  caseTimeout: 120s
+  storeTranscripts: "true"
+  # Secure flag on the rotating-refresh cookie (wfp_studio_srt). The
+  # in-cluster API surface is TLS, so this stays true here; a plaintext
+  # dev run flips it off via env.
+  cookieSecure: true
+  # Operator token-pickup flow (POST /auth/login). False closes the
+  # route (404) and reports it on GET /auth/config.
+  pickupEnabled: true
+  # Serve the SPA from this path when the image does not embed it
+  # (dev/post-hoc postures). Empty = embedded dist only.
+  staticDir: ""
+
+networkPolicy:
+  enabled: true
+  # Egress to the Postgres backend is port-pinned (5432) to this CIDR —
+  # pin it per cluster in production (the default is wide).
+  databaseCIDR: 0.0.0.0/0
+  # Source CIDR admitted to the ops port for kubelet probes (probes
+  # originate on the node, outside every namespaceSelector). Placeholder
+  # default — pin the cluster's node/pod CIDR in production.
+  probeCIDR: 10.244.0.0/16
+  # Extra ingress sources for the API port (namespace names), e.g. the
+  # console or ingress namespace when not co-located.
+  allowedPeerNamespaces: []
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+probes:
+  livenessPath: /healthz
+  readinessPath: /readyz

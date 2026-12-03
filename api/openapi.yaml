@@ -1,0 +1,1571 @@
+openapi: 3.1.0
+info:
+  title: Weftplane Studio API (contract C13)
+  version: 0.1.0-a1
+  description: |
+    The Weftplane Studio REST surface — proposed and ratified as contract
+    C13. Two routes are ratified addenda beyond the original sketch's
+    route table: the immutable revision-body route (for the UI's revision
+    detail and diff views) and the console-parity session routes under
+    /auth.
+
+    Conventions follow C1 wholesale: errors are RFC 9457
+    `application/problem+json` with `type` URIs under
+    `https://weftplane.io/problems/` (studio's types carry the
+    `studio-` prefix) and the extension member `requestId`; lists are
+    cursor-paginated (`?cursor=&limit=`, default 50, max 500) returning
+    `{items, nextCursor, totalEstimate}`; unsafe methods honor
+    `Idempotency-Key` (a retried run submit maps to the same `runId` —
+    a crashed submit cannot double-provision a sandbox; eval-set POSTs
+    accept the header but do not dedupe — each version POST freezes a
+    new version); every response
+    carries `X-Request-Id`; timestamps are UTC RFC 3339; ids are UUIDv7.
+
+    Auth: `Authorization: Bearer` with a Core-issued access JWT (15 min,
+    signature validated against Core's JWKS, audience checked). RBAC is
+    enforced server-side, deny-by-default: no valid session is a
+    401 `unauthenticated`; a valid session with an insufficient role is
+    a 403 `studio-forbidden`. The role→capability table ships as config
+    data, not code.
+
+    Problem types: `studio-pin-invalid` (422, names the piece via
+    the `piece` extension member), `studio-draft-conflict` (409, stale
+    `If-Match` revision hash), `studio-eval-set-immutable` (409,
+    mutation of a published version), `studio-not-publishable` (409,
+    names the failing piece), `studio-run-limit` (429,
+    concurrent-sandbox cap), `studio-idempotency-quota` (429,
+    idempotency-key write quota exceeded for this principal/scope),
+    `studio-budget-exhausted` (409, terminal
+    run state — the run itself failed, the API is fine),
+    `studio-forbidden` (403), `studio-manifest-invalid` (422,
+    field-level details; a client-supplied `gateway.leaseAudience` that
+    mismatches the derived `wp:sbx:{runId}` is in this class). Generic
+    C1 types also apply: `unauthenticated` (401), `invalid-input` (400),
+    `not-found` (404), `conflict` (409), `not-implemented` (501),
+    `introspection-unavailable` (503).
+
+    Studio is not an event producer: there are no webhooks — clients poll
+    run status. No Studio bypass of Gate exists on this surface: publish
+    is Core-mediated and Studio confers zero policy exemptions.
+servers:
+  - url: https://localhost:9447
+    description: TLS REST API (9447). The ops surface (8082) serves /healthz, /readyz, /metrics only.
+tags:
+  - name: drafts
+  - name: eval-sets
+  - name: runs
+  - name: workflows
+  - name: meta
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      tags: [meta]
+      summary: Liveness probe (ops port)
+      operationId: getHealthz
+      security: []
+      responses:
+        "200":
+          description: Service is alive.
+          content:
+            text/plain:
+              schema: { type: string, const: ok }
+  /readyz:
+    get:
+      tags: [meta]
+      summary: Readiness probe — database reachability (ops port)
+      operationId: getReadyz
+      security: []
+      responses:
+        "200":
+          description: Ready.
+          content:
+            text/plain:
+              schema: { type: string, const: ok }
+        "503":
+          $ref: "#/components/responses/Problem"
+  /metrics:
+    get:
+      tags: [meta]
+      summary: Prometheus metrics (ops port)
+      operationId: getMetrics
+      security: []
+      responses:
+        "200":
+          description: Metrics in the Prometheus text exposition format.
+          content:
+            text/plain:
+              schema: { type: string }
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Exchange an operator-issued studio token for a session
+      description: >
+        Console-parity session bootstrap. Sessions are held in memory only
+        (Core-JWKS lifetime); the access JWT rides the Authorization
+        header on subsequent calls — never cookies, URLs, or
+        localStorage.
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                token: { type: string, description: The operator-issued studio token (the pickup credential). }
+              required: [token]
+      responses:
+        "200":
+          description: Session established.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionTokens" }
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: Drop the caller's in-memory session
+      description: >
+        Unconditional: studio holds no server-side session state, so
+        logout only clears the refresh cookie and answers 204 — an
+        expired bearer can still tidy up its cookie.
+      operationId: logout
+      security: []
+      responses:
+        "204":
+          description: Session dropped (cookie cleared).
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /auth/session/refresh:
+    post:
+      tags: [auth]
+      summary: Rotate the session (console-parity refresh)
+      description: >
+        Ratified addendum. Reads the HttpOnly rotating-refresh cookie
+        (wfp_studio_srt, Path=/auth, SameSite=Strict), exchanges it at
+        Core, re-issues the cookie with the rotated token, and returns
+        the fresh access token. A 401 clears the cookie; a Core outage
+        is a 502 and leaves the live cookie intact.
+      operationId: refreshSession
+      security: []
+      responses:
+        "200":
+          description: Session rotated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionTokens" }
+        "401":
+          description: No or dead refresh cookie; the cookie is cleared.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /auth/config:
+    get:
+      tags: [auth]
+      summary: Session surface configuration
+      description: Unauthenticated — the UI reads it before login to learn which session surfaces are enabled.
+      operationId: getAuthConfig
+      security: []
+      responses:
+        "200":
+          description: Session configuration.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionConfig" }
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/whoami:
+    get:
+      tags: [meta]
+      summary: Resolved principal and roles (mirrors C1's whoami shape)
+      operationId: getWhoami
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The caller's principal and bindings, relayed from Core.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Whoami" }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "503":
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/drafts:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+    post:
+      tags: [drafts]
+      summary: Create a draft
+      description: Requires the `drafts:write` capability (alpha mapping — author or above).
+      operationId: createDraft
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DraftInput" }
+      responses:
+        "201":
+          description: Draft created; the initial revision is hashed and stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Draft" }
+        "400":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/StudioPinInvalid"
+        default:
+          $ref: "#/components/responses/Problem"
+    get:
+      tags: [drafts]
+      summary: List drafts
+      description: Requires the `drafts:read` capability. Cursor-paginated.
+      operationId: listDrafts
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of drafts.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Draft" }
+                required: [items]
+          headers:
+            X-Next-Cursor:
+              $ref: "#/components/headers/XNextCursor"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/drafts/{draftId}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+      - $ref: "#/components/parameters/DraftId"
+    get:
+      tags: [drafts]
+      summary: Fetch a draft (current revision)
+      operationId: getDraft
+      responses:
+        "200":
+          description: The draft.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Draft" }
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+    patch:
+      tags: [drafts]
+      summary: Edit a draft (revision-forking)
+      description: >
+        PATCH creates a new immutable revision keyed
+        `revision = (n+1, sha256(canonical JSON))`; edits never mutate a
+        revision in place. `If-Match` carries the caller's base revision
+        hash; a stale base is a 409 `studio-draft-conflict`. Requires
+        `drafts:write`.
+      operationId: patchDraft
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DraftInput" }
+      responses:
+        "201":
+          description: New revision forked.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DraftRevision" }
+        "409":
+          $ref: "#/components/responses/StudioDraftConflict"
+        "422":
+          $ref: "#/components/responses/StudioPinInvalid"
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      tags: [drafts]
+      summary: Delete a draft
+      operationId: deleteDraft
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Deleted.
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/drafts/{draftId}/revisions:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+      - $ref: "#/components/parameters/DraftId"
+    post:
+      tags: [drafts]
+      summary: Save a new revision (validates pins)
+      description: >
+        Every referral must pin a digest `sha256:[a-f0-9]{64}` — floating
+        version tags are rejected at composition time with 422
+        `studio-pin-invalid`, naming the piece. Tool referrals carry the
+        `sha256:external` sentinel plus a provenance URI; the digest is
+        never publisher-supplied. Pieces with `policy_state: pending` are
+        legal in drafts and flagged. Requires `drafts:write`.
+      operationId: createDraftRevision
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DraftInput" }
+      responses:
+        "201":
+          description: Revision saved.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DraftRevision" }
+        "409":
+          $ref: "#/components/responses/StudioDraftConflict"
+        "422":
+          $ref: "#/components/responses/StudioPinInvalid"
+        default:
+          $ref: "#/components/responses/Problem"
+    get:
+      tags: [drafts]
+      summary: Revision history (content hashes)
+      description: Requires `drafts:read`. Cursor-paginated, newest first.
+      operationId: listDraftRevisions
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of revisions.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/DraftRevision" }
+                required: [items]
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/drafts/{draftId}/revisions/{revision}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+      - $ref: "#/components/parameters/DraftId"
+      - name: revision
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    get:
+      tags: [drafts]
+      summary: Fetch one immutable revision body
+      description: >
+        The history list carries content hashes; this route returns the
+        canonical JSON body of a single revision (the diff view renders
+        from two of these). Requires `drafts:read`. Ratified addendum —
+        this route was omitted from the sketch's route table and added
+        for the UI's revision detail and diff views.
+      operationId: getDraftRevision
+      responses:
+        "200":
+          description: The revision body.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DraftRevision" }
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/catalog:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+    get:
+      tags: [drafts]
+      summary: Catalog browser — Core C2/C3 proxy
+      description: >
+        Studio's catalog lists only `own ∪ share-grants ∪
+        verified/featured` (visibility-governed), relayed verbatim from
+        Core — the artifact surface follows C1's proxy convention of
+        relaying Registry C2/C3 response shapes. Requires `drafts:read`.
+      operationId: browseCatalog
+      parameters:
+        - name: kind
+          in: query
+          schema: { type: string, enum: [tool, mcp, skill, prompt, subAgent] }
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of catalog entries (Registry C2/C3 shape, relayed).
+          content:
+            application/json:
+              schema: { type: object }
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/drafts/{draftId}/publish:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+      - $ref: "#/components/parameters/DraftId"
+    post:
+      tags: [drafts]
+      summary: Core-mediated publish (no Studio bypass of Gate)
+      description: >
+        Studio forwards to Core → Registry validate ∥ Gate pre-check; the
+        composed bundle passes the same Gate baseline as any CLI publish.
+        Publish re-validates every pin: a piece tombstoned since
+        composition fails the publish with the offending piece named
+        (409 `studio-not-publishable`). Requires the `publish`
+        capability (alpha mapping — publisher).
+      operationId: publishDraft
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        description: The revision to publish. Re-presenting the same Idempotency-Key maps to the same publish.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                revisionHash: { $ref: "#/components/schemas/Digest" }
+              required: [revisionHash]
+      responses:
+        "201":
+          description: Publish committed synchronously.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PublishOutcome" }
+        "202":
+          description: A referral's gate policy check is still pending; poll the draft for the outcome.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PublishPending" }
+        "409":
+          $ref: "#/components/responses/StudioNotPublishable"
+        "422":
+          $ref: "#/components/responses/StudioPinInvalid"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/eval-sets:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+    post:
+      tags: [eval-sets]
+      summary: Create an eval set
+      description: Requires `evalsets:write` (alpha mapping — author or above).
+      operationId: createEvalSet
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EvalSetInput" }
+      responses:
+        "201":
+          description: Eval set created as a draft version.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EvalSetVersion" }
+        "400":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+    get:
+      tags: [eval-sets]
+      summary: List eval sets
+      description: Requires `evalsets:read`. Cursor-paginated.
+      operationId: listEvalSets
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of eval sets.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/EvalSet" }
+                required: [items]
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/eval-sets/{setId}/versions:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+      - $ref: "#/components/parameters/SetId"
+    post:
+      tags: [eval-sets]
+      summary: Publish a frozen version
+      description: >
+        Version publish is immutable — runs cite `evalSetId@version`, and
+        mutation of a cited version would falsify results. Cases are
+        stored inline, bounded by validation (max 2 MiB). Attempting to
+        modify a published version is 409 `studio-eval-set-immutable`.
+        Requires `evalsets:write`.
+      operationId: createEvalSetVersion
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EvalSetInput" }
+      responses:
+        "201":
+          description: Version frozen.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EvalSetVersion" }
+        "400":
+          $ref: "#/components/responses/Problem"
+        "409":
+          $ref: "#/components/responses/StudioEvalSetImmutable"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/eval-sets/{setId}/versions/{version}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+      - $ref: "#/components/parameters/SetId"
+      - name: version
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    get:
+      tags: [eval-sets]
+      summary: Fetch a frozen version
+      description: Requires `evalsets:read`.
+      operationId: getEvalSetVersion
+      responses:
+        "200":
+          description: The frozen version body (cases inline).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EvalSetVersion" }
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/runs:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+    post:
+      tags: [runs]
+      summary: Submit a run manifest
+      description: >
+        The manifest is the complete, auditable specification of a run and
+        is preserved verbatim. Validation is total (unknown grader,
+        missing eval-set version, `sensitive` cases without the
+        acknowledgment flag → 422 `studio-manifest-invalid` naming the
+        field). Gateway fields are not trusted client input: a supplied
+        `gateway.leaseAudience` is ignored (the audience is derived from
+        the allocated runId as `wp:sbx:{runId}`); budget caps are clamped
+        to the workspace policy ceiling and the applied caps are visible
+        on the run. Idempotent under `Idempotency-Key`: a retry maps to
+        the same `runId`. Requires `runs:write` (alpha mapping — author
+        or above). Rate limit: 10 run starts per principal per minute.
+      operationId: submitRun
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RunManifest" }
+      responses:
+        "202":
+          description: Run accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunAccepted" }
+        "422":
+          $ref: "#/components/responses/StudioManifestInvalid"
+        "429":
+          $ref: "#/components/responses/StudioRunLimit"
+        default:
+          $ref: "#/components/responses/Problem"
+    get:
+      tags: [runs]
+      summary: List runs
+      description: Requires `runs:read`. Cursor-paginated.
+      operationId: listRuns
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of runs.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Run" }
+                required: [items]
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/runs/{runId}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+      - $ref: "#/components/parameters/RunId"
+    get:
+      tags: [runs]
+      summary: Run status, progress, aggregate score, sandbox conditions
+      description: Requires `runs:read`. Infrastructure truth (sandbox conditions) is relayed from the Operator via Core; eval truth lives in studio.
+      operationId: getRun
+      responses:
+        "200":
+          description: The run record.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/runs/{runId}/results:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+      - $ref: "#/components/parameters/RunId"
+    get:
+      tags: [runs]
+      summary: Per-case results
+      description: Requires `runs:read`. Append-only during a run; cursor-paginated on the read path.
+      operationId: listRunResults
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of per-case results.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/RunResult" }
+                required: [items]
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/runs/{runId}/transcripts/{caseId}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+      - $ref: "#/components/parameters/RunId"
+      - name: caseId
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [runs]
+      summary: Redacted transcript for one case
+      description: >
+        Requires `transcripts:read` (alpha mapping — author or above).
+        Transcripts are stored only when the manifest says so, always
+        redacted with the Lens ruleset (stamped `redactionRuleset`),
+        size-capped 16 KiB per message with a `truncated` flag. There is
+        no raw body anywhere on this surface.
+      operationId: getRunTranscript
+      responses:
+        "200":
+          description: The redacted transcript.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Transcript" }
+        "403":
+          $ref: "#/components/responses/StudioForbidden"
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/runs/{runId}/compare:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+      - $ref: "#/components/parameters/RunId"
+    post:
+      tags: [runs]
+      summary: Delta report against a baseline run
+      description: >
+        Emits per-case `{caseId, baseline: pass/fail, candidate: pass/fail,
+        delta}` with regression/improvement counts per grader and per tag.
+        Safe with respect to side effects but modeled as POST (the
+        comparison is a computed view, keyed under Idempotency-Key).
+        Requires `runs:read`.
+      operationId: compareRun
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baselineRunId]
+              properties:
+                baselineRunId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The delta report.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeltaReport" }
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/runs/{runId}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+      - $ref: "#/components/parameters/RunId"
+    post:
+      tags: [runs]
+      summary: Cancel a run and request immediate teardown
+      description: Requires `runs:write`. The lease is revoked and the budget closed at teardown.
+      operationId: cancelRun
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "202":
+          description: Cancel accepted; teardown requested.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        "404":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/workflows:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+    post:
+      tags: [workflows]
+      summary: Store a workflow draft (authoring only — no execution)
+      description: >
+        Workflow authoring with the same revision discipline as drafts.
+        There is no run surface: execution requires the post-GA
+        controller. Write-time validation is total; violations return 422
+        `studio-manifest-invalid` with a JSON pointer to the offending
+        node (validation error catalog: workflow-cycle,
+        workflow-unresolved-ref, workflow-dangling-dep,
+        workflow-forward-mapping, workflow-mapping-unparseable,
+        workflow-timeout-ordering, workflow-budget-ordering,
+        workflow-unknown-trigger, workflow-approval-orphan). Requires
+        `workflows:write`.
+      operationId: createWorkflow
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkflowDraft" }
+      responses:
+        "201":
+          description: Workflow draft stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkflowDraft" }
+        "422":
+          $ref: "#/components/responses/StudioManifestInvalid"
+        default:
+          $ref: "#/components/responses/Problem"
+    get:
+      tags: [workflows]
+      summary: List workflow drafts
+      description: Requires `workflows:read`. Cursor-paginated.
+      operationId: listWorkflows
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of workflow drafts.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/WorkflowDraft" }
+                required: [items]
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /v1/workspaces/{workspaceId}/workflows/validate:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+    post:
+      tags: [workflows]
+      summary: Validate a workflow document without storing it
+      description: Runs the workflow validation suite server-side. Requires `workflows:write`.
+      operationId: validateWorkflow
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkflowDraft" }
+      responses:
+        "200":
+          description: Valid.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid: { type: boolean, const: true }
+        "422":
+          $ref: "#/components/responses/StudioManifestInvalid"
+        default:
+          $ref: "#/components/responses/Problem"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Core-issued access JWT (15 min); validated against Core's JWKS, audience checked.
+
+  parameters:
+    WorkspaceId:
+      name: workspaceId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    DraftId:
+      name: draftId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SetId:
+      name: setId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    RunId:
+      name: runId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque keyset cursor from a previous page.
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      description: Page size (default 50, max 500).
+      schema: { type: integer, minimum: 1, maximum: 500, default: 50 }
+    IfMatch:
+      name: If-Match
+      in: header
+      description: The caller's base revision hash (`sha256:…`); a stale base is a 409 conflict.
+      schema: { type: string, pattern: "^sha256:[a-f0-9]{64}$" }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: >
+        Replay key for unsafe methods (24 h window). A retried run submit
+        maps to the same runId — a crashed submit cannot double-provision
+        a sandbox. Eval-set POSTs accept the header but do not dedupe:
+        each version POST freezes a new version.
+      schema: { type: string, maxLength: 255 }
+
+  headers:
+    XRequestID:
+      description: Echoed or generated request id, carried on every response.
+      schema: { type: string }
+    XNextCursor:
+      description: Cursor for the next page; absent on the last page.
+      schema: { type: string }
+
+  responses:
+    Problem:
+      description: RFC 9457 problem+json.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Unauthenticated:
+      description: No valid session.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    StudioForbidden:
+      description: Valid session, insufficient role.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    StudioPinInvalid:
+      description: A referral does not pin a resolvable digest; the piece is named in `details`.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    StudioDraftConflict:
+      description: Stale `If-Match` base revision hash.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    StudioEvalSetImmutable:
+      description: Mutation of a published eval-set version.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    StudioNotPublishable:
+      description: Publish re-validation failed; the failing piece is named in `details`.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    StudioRunLimit:
+      description: Concurrent-sandbox cap for the workspace reached.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    StudioManifestInvalid:
+      description: Manifest/workflow validation failed; field-level details with JSON pointers.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+
+  schemas:
+    Problem:
+      type: object
+      description: RFC 9457 problem+json with the requestId extension member. studio-pin-invalid and studio-not-publishable additionally carry the `piece` extension member naming the offending piece.
+      properties:
+        type:
+          type: string
+          format: uri
+          description: Problem type URI under https://weftplane.io/problems/ (studio types carry the studio- prefix).
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        requestId: { type: string }
+        piece:
+          type: object
+          description: Extension member on studio-pin-invalid and studio-not-publishable — the offending referral piece.
+          properties:
+            kind: { type: string }
+            name: { type: string }
+            digest: { $ref: "#/components/schemas/Digest" }
+            reason: { type: string }
+        details:
+          description: Type-specific payload — for studio-manifest-invalid, field-level entries with JSON pointers.
+        instance: { type: string, format: uri }
+      required: [type, title, status]
+
+    Whoami:
+      type: object
+      description: Relayed from Core — studio does not interpret bindings itself.
+      properties:
+        principal:
+          type: object
+          properties:
+            type: { type: string, enum: [user, service_account] }
+            id: { type: string }
+          required: [type, id]
+        bindings:
+          type: array
+          items:
+            type: object
+            properties:
+              scope: { type: string }
+              workspace: { type: string }
+              project: { type: string }
+              role: {}
+              subject:
+                type: object
+                properties:
+                  type: { type: string }
+                  id: { type: string }
+              createdAt: { type: string, format: date-time }
+      required: [principal, bindings]
+
+    SessionTokens:
+      type: object
+      description: Issued on login. The access JWT rides the Authorization header on subsequent calls — it is never stored in cookies, URLs, or localStorage.
+      properties:
+        accessToken: { type: string }
+        expiresAt: { type: string, format: date-time }
+      required: [accessToken, expiresAt]
+
+    SessionConfig:
+      type: object
+      properties:
+        pickupEnabled: { type: boolean, description: Whether the operator pickup flow is enabled on this deployment. }
+      required: [pickupEnabled]
+
+    Digest:
+      type: string
+      pattern: "^sha256:[a-f0-9]{64}$"
+      description: Content digest. Tool referrals may instead carry the `sha256:external` sentinel plus a provenance URI — the digest is never publisher-supplied.
+
+    ReferralPiece:
+      type: object
+      description: >
+        A resolved referral (the Registry referral schema with the version
+        replaced by the resolved digest). The four referral lists —
+        tools, skills, prompts, subAgents — are complete; there is no
+        fifth list. An `mcp` piece rides the tools list: its
+        AgentDefinition.tools[] entry is a ToolRef whose required mcpRef
+        resolves to an MCPArtifact in the workspace (with an optional
+        tools allowlist), so it appears here with kind `mcp`. The mcpRef
+        tools allowlist is checked by a validating webhook, not in-schema.
+      properties:
+        kind: { type: string, enum: [tool, mcp, skill, prompt, subAgent] }
+        name: { type: string }
+        digest: { $ref: "#/components/schemas/Digest" }
+        resolved_at: { type: string, format: date-time }
+        policy_state: { type: string, enum: [clear, pending], description: "pending pieces are legal in drafts and sandboxes but flagged and stamped on run records." }
+        source_referral: { type: string }
+      required: [kind, name, digest, resolved_at, policy_state]
+
+    ModelProfile:
+      type: object
+      description: modelProfile referral (prompt kind) per the AgentDefinition shape.
+      properties:
+        ref:
+          type: object
+          properties:
+            kind: { type: string, enum: [prompt] }
+            name: { type: string }
+            digest: { $ref: "#/components/schemas/Digest" }
+          required: [kind, name, digest]
+      required: [ref]
+
+    Instructions:
+      type: object
+      description: Exactly one instructions source; inline text is draft-local and hashed at finalize.
+      properties:
+        inline: { type: string }
+      required: [inline]
+
+    DraftInput:
+      type: object
+      description: The editable draft body. `values` carry plain data and secretKeyRef references only — studio never resolves secret material, and secret values never enter the draft body.
+      properties:
+        name: { type: string, description: "Becomes the artifact name at publish; uniqueness is enforced by Registry at that point, not before." }
+        base:
+          type: object
+          properties:
+            modelProfile: { $ref: "#/components/schemas/ModelProfile" }
+            instructions: { $ref: "#/components/schemas/Instructions" }
+            tools:
+              type: array
+              items: { $ref: "#/components/schemas/ReferralPiece" }
+            skills:
+              type: array
+              items: { $ref: "#/components/schemas/ReferralPiece" }
+            prompts:
+              type: array
+              items: { $ref: "#/components/schemas/ReferralPiece" }
+            subAgents:
+              type: array
+              items: { $ref: "#/components/schemas/ReferralPiece" }
+          required: [modelProfile, instructions]
+        values:
+          type: object
+          description: Draft-local AgentRelease.values candidates; secretKeyRef entries ride as references.
+          additionalProperties: true
+        eval_set_refs:
+          type: array
+          description: Eval sets attached for the draft's test matrix (id@version).
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              version: { type: integer }
+      required: [name, base]
+
+    Draft:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid, nullable: true }
+        name: { type: string }
+        status: { type: string, enum: [draft, ready, publishing, published, failed] }
+        revision: { type: integer, description: Current monotonic revision number. }
+        revision_hash: { $ref: "#/components/schemas/Digest" }
+        published_digest: { $ref: "#/components/schemas/Digest", nullable: true, description: Set on successful publish; from then on runs may cite it instead of a draft revision. }
+        eval_set_refs:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              version: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+      required: [id, workspace_id, name, status, revision, revision_hash]
+
+    DraftRevision:
+      type: object
+      description: >
+        Immutable and content-addressed. The revision is stored and hashed
+        as its canonical JSON; the hash covers base + values + pieces
+        exactly as serialized. Provenance: a run record cites
+        `draft_revision` exactly, and an unpublished revision's content
+        hash IS its `weftplane.release.digest` in eval telemetry.
+      properties:
+        schemaVersion: { type: integer, const: 1 }
+        name: { type: string }
+        base:
+          type: object
+          properties:
+            modelProfile: { $ref: "#/components/schemas/ModelProfile" }
+            instructions: { $ref: "#/components/schemas/Instructions" }
+            tools:
+              type: array
+              items: { $ref: "#/components/schemas/ReferralPiece" }
+            skills:
+              type: array
+              items: { $ref: "#/components/schemas/ReferralPiece" }
+            prompts:
+              type: array
+              items: { $ref: "#/components/schemas/ReferralPiece" }
+            subAgents:
+              type: array
+              items: { $ref: "#/components/schemas/ReferralPiece" }
+          required: [modelProfile, instructions]
+        values:
+          type: object
+          additionalProperties: true
+        revision: { type: integer }
+        revisionHash: { $ref: "#/components/schemas/Digest" }
+        pieces:
+          type: array
+          items: { $ref: "#/components/schemas/ReferralPiece" }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+      required: [schemaVersion, name, base, values, revision, revisionHash, pieces]
+
+    PublishOutcome:
+      type: object
+      description: The 201 publish body — committed synchronously. The draft now carries the release digest; runs may cite it via the draft.
+      properties:
+        outcome: { type: string, enum: [published] }
+        revision: { type: integer, description: The committed draft revision. }
+      required: [outcome, revision]
+
+    PublishPending:
+      type: object
+      description: The 202 publish body — a referral's gate policy check is still pending. Poll the draft for the outcome.
+      properties:
+        status: { type: string, enum: [pending] }
+      required: [status]
+
+    GraderConfig:
+      type: object
+      description: A grader id with its configuration. The alpha set is built-in (exact-match, contains, regex, schema-json, numeric-tolerance, tool-sequence, llm-judge); custom graders are post-GA.
+      properties:
+        id:
+          type: string
+          enum: [exact-match, contains, regex, schema-json, numeric-tolerance, tool-sequence, llm-judge]
+        config: { type: object, additionalProperties: true }
+      required: [id]
+
+    EvalCase:
+      type: object
+      properties:
+        caseId: { type: string }
+        dataClass: { type: string, enum: [public, internal, sensitive], description: "sensitive cases require an explicit per-run acknowledgment flag enforced server-side." }
+        inputs:
+          type: array
+          items:
+            type: object
+            properties:
+              role: { type: string }
+              content: { type: string }
+            required: [role, content]
+        context:
+          type: object
+          properties:
+            mcpFixtures: { type: array, items: { type: string } }
+            notes: { type: string }
+        expected:
+          type: object
+          properties:
+            referenceAnswer: { type: string }
+            assertions:
+              type: array
+              items:
+                type: object
+                properties:
+                  graderId: { type: string }
+                  config: { type: object, additionalProperties: true }
+        tags: { type: array, items: { type: string } }
+      required: [caseId, dataClass, inputs]
+
+    EvalSet:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        name: { type: string }
+        latest_version: { type: integer }
+        status: { type: string, enum: [draft, published] }
+        graders:
+          type: array
+          items: { $ref: "#/components/schemas/GraderConfig" }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+      required: [id, workspace_id, name, status]
+
+    EvalSetInput:
+      type: object
+      description: Eval set body; cases are stored inline and bounded by validation (max 2 MiB).
+      properties:
+        name: { type: string }
+        graders:
+          type: array
+          items: { $ref: "#/components/schemas/GraderConfig" }
+        cases:
+          type: array
+          items: { $ref: "#/components/schemas/EvalCase" }
+        metadata:
+          type: object
+          properties:
+            createdBy: { type: string }
+            redactionRuleset: { type: integer }
+      required: [name, cases]
+
+    EvalSetVersion:
+      type: object
+      properties:
+        setId: { type: string, format: uuid }
+        version: { type: integer }
+        status: { type: string, enum: [draft, published], description: "published versions are immutable." }
+        graders:
+          type: array
+          items: { $ref: "#/components/schemas/GraderConfig" }
+        cases:
+          type: array
+          items: { $ref: "#/components/schemas/EvalCase" }
+        metadata:
+          type: object
+        published_at: { type: string, format: date-time, nullable: true }
+      required: [setId, version, status, cases]
+
+    RunManifest:
+      type: object
+      description: >
+        The complete, auditable specification of a run — accepted and
+        preserved verbatim. `gateway.leaseAudience` is NOT trusted client
+        input: it is ignored and derived from the allocated runId
+        (`wp:sbx:{runId}`); a mismatching client value is a 422
+        studio-manifest-invalid. Budget caps are clamped to the workspace
+        policy ceiling and the applied caps are recorded on the run.
+        Model allowlist and residency ride the workspace policy on the
+        lease — the manifest carries none.
+      properties:
+        manifestId: { type: string, format: uuid }
+        workspace: { type: string }
+        candidate:
+          type: object
+          description: Exactly one of draftRevision or releaseDigest.
+          properties:
+            draftRevision: { $ref: "#/components/schemas/Digest" }
+            releaseDigest: { $ref: "#/components/schemas/Digest" }
+        baseline:
+          oneOf:
+            - type: "null"
+            - type: object
+              properties:
+                draftRevision: { $ref: "#/components/schemas/Digest" }
+                releaseDigest: { $ref: "#/components/schemas/Digest" }
+        evalSet:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            version: { type: integer }
+          required: [id, version]
+        graders:
+          type: array
+          items: { type: string }
+        modelProfile:
+          type: object
+          properties:
+            name: { type: string }
+            overrides: { type: object, additionalProperties: true }
+        gateway:
+          type: object
+          properties:
+            leaseAudience: { type: string, description: "Ignored; derived at provision time." }
+            budget:
+              type: object
+              properties:
+                tokenCap: { type: integer, minimum: 1 }
+                costCapMicros: { type: integer, minimum: 1 }
+                currency: { type: string }
+        execution:
+          type: object
+          properties:
+            concurrency: { type: integer, minimum: 1, maximum: 16, default: 4 }
+            caseTimeout: { type: string, default: "120s" }
+            repeats: { type: integer, minimum: 1, default: 1 }
+        redaction:
+          type: object
+          properties:
+            ruleset: { type: integer, default: 1 }
+            storeTranscripts: { type: boolean, default: true }
+        ackSensitiveCases:
+          type: boolean
+          description: Explicit acknowledgment required when any case is dataClass sensitive; enforced server-side.
+      required: [candidate, evalSet, graders]
+
+    RunAccepted:
+      type: object
+      properties:
+        runId: { type: string, format: uuid }
+        status: { type: string, const: queued }
+      required: [runId, status]
+
+    Run:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        manifest: { $ref: "#/components/schemas/RunManifest", description: "Stored verbatim as accepted." }
+        candidate_ref: { $ref: "#/components/schemas/Digest" }
+        baseline_ref: { $ref: "#/components/schemas/Digest", nullable: true }
+        status: { type: string, enum: [queued, provisioning, running, finalizing, succeeded, failed, expired, cancelled] }
+        failure_modifier:
+          type: string
+          enum: [budget-exhausted, none]
+          description: "budget-exhausted is a terminal failure modifier: partial results are retained and incomplete is true."
+        incomplete: { type: boolean, description: "True when the run ended with partial results." }
+        sandbox_ref: { type: string, description: "The SandboxRun resource reference relayed via Core." }
+        sandbox_conditions:
+          type: array
+          description: Operator-owned conditions (Provisioned, Ready, TeardownComplete) relayed — infrastructure truth, not studio's.
+          items:
+            type: object
+            properties:
+              type: { type: string }
+              status: { type: string, enum: ["True", "False", "Unknown"] }
+              reason: { type: string }
+        applied_budget:
+          type: object
+          description: The clamped caps actually enforced (min of manifest and workspace policy ceiling).
+          properties:
+            tokenCap: { type: integer }
+            costCapMicros: { type: integer }
+        score:
+          type: object
+          description: Aggregate; present once results exist.
+          properties:
+            passRate: { type: number }
+            perGrader:
+              type: object
+              additionalProperties: { type: number }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time, nullable: true }
+        ended_at: { type: string, format: date-time, nullable: true }
+      required: [id, workspace_id, manifest, candidate_ref, status, incomplete, created_at]
+
+    RunResult:
+      type: object
+      description: One grader verdict on one case (one row per attempt — repeats are separate rows so flakiness is computable from intra-run repeats).
+      properties:
+        caseId: { type: string }
+        graderId: { type: string }
+        attempt: { type: integer, minimum: 1, default: 1 }
+        score: { type: number, minimum: 0, maximum: 1 }
+        passed: { type: boolean }
+        reason: { type: string, description: "Grader-authored prose, redacted like any transcript before storage." }
+        latencyMs: { type: integer }
+        tokenUsage:
+          type: object
+          properties:
+            inputTokens: { type: integer }
+            outputTokens: { type: integer }
+        costMicros: { type: integer }
+        recordedAt: { type: string, format: date-time }
+      required: [caseId, graderId, score, passed]
+
+    TranscriptEntry:
+      type: object
+      properties:
+        seq: { type: integer, minimum: 0 }
+        role: { type: string }
+        bodyRedacted: { type: string, description: "Redacted with the Lens ruleset; max 16 KiB per message." }
+        charCount: { type: integer }
+        truncated: { type: boolean }
+      required: [seq, role, bodyRedacted, charCount, truncated]
+
+    Transcript:
+      type: object
+      properties:
+        runId: { type: string, format: uuid }
+        caseId: { type: string }
+        redactionRuleset: { type: integer }
+        entries:
+          type: array
+          items: { $ref: "#/components/schemas/TranscriptEntry" }
+      required: [runId, caseId, redactionRuleset, entries]
+
+    DeltaReport:
+      type: object
+      description: Baseline-vs-candidate comparison across the run's eval sets.
+      properties:
+        candidateRunId: { type: string, format: uuid }
+        baselineRunId: { type: string, format: uuid }
+        perCase:
+          type: array
+          items:
+            type: object
+            properties:
+              caseId: { type: string }
+              baseline: { type: string, enum: [pass, fail, absent] }
+              candidate: { type: string, enum: [pass, fail, absent] }
+              delta: { type: integer, description: "candidate minus baseline pass delta." }
+              flakiness: { type: number, description: "Pass-rate variance across intra-run repeats." }
+        counts:
+          type: object
+          properties:
+            improvements: { type: integer }
+            regressions: { type: integer }
+            unchanged: { type: integer }
+          required: [improvements, regressions, unchanged]
+        perGrader:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              improvements: { type: integer }
+              regressions: { type: integer }
+        perTag:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              improvements: { type: integer }
+              regressions: { type: integer }
+      required: [candidateRunId, baselineRunId, perCase, counts]
+
+    WorkflowDraft:
+      type: object
+      description: >
+        AgentWorkflow authoring surface — validation and storage
+        only; there is no execution surface in alpha. Steps carry
+        digest-pinned agentRefs, typed variables, CEL input/output
+        mappings, retry/timeout/budget ordering constraints, and manual
+        or C11-event triggers.
+      properties:
+        id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        name: { type: string }
+        revision: { type: integer }
+        revisionHash: { $ref: "#/components/schemas/Digest" }
+        spec:
+          type: object
+          properties:
+            variables:
+              type: array
+              items:
+                type: object
+                properties:
+                  name: { type: string }
+                  type: { type: string, enum: [string, json] }
+            steps:
+              type: array
+              items:
+                type: object
+                properties:
+                  name: { type: string }
+                  type: { type: string, enum: [agent, approval] }
+                  agentRef:
+                    type: object
+                    properties:
+                      kind: { type: string, enum: [agent, subAgent] }
+                      name: { type: string }
+                      digest: { $ref: "#/components/schemas/Digest" }
+                  dependsOn: { type: array, items: { type: string } }
+                  inputMapping: { type: object, additionalProperties: { type: string } }
+                  outputMapping: { type: object, additionalProperties: { type: string } }
+                  retry:
+                    type: object
+                    properties:
+                      maxAttempts: { type: integer, minimum: 1 }
+                      backoff:
+                        type: object
+                        properties:
+                          initial: { type: string }
+                          max: { type: string }
+                  timeout: { type: string }
+                  budget:
+                    type: object
+                    properties:
+                      tokenCap: { type: integer }
+                  onFailure: { type: string, enum: [fail, continue] }
+            triggers:
+              type: array
+              items:
+                oneOf:
+                  - type: object
+                    properties:
+                      type: { type: string, const: manual }
+                  - type: object
+                    properties:
+                      type: { type: string, const: event }
+                      ref: { type: string }
+                      filter: { type: string }
+            failurePolicy: { type: string, enum: [failFast, continueOnStepFailure] }
+            maxDuration: { type: string }
+            budgets:
+              type: object
+              properties:
+                tokenCap: { type: integer }
+                costCapMicros: { type: integer }
+                currency: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+      required: [name, spec]

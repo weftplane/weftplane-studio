@@ -1,0 +1,159 @@
+/*
+ * Vendored from weftplane-console packages/design-tokens (src/tokens.css) —
+ * that package is workspace-private to the console repo, so studio carries a
+ * verbatim copy. Keep palette changes in sync at the source.
+ *
+ * @weftplane/design-tokens — design-console §8.2.
+ * Primitives extracted from the brand palette (envision/product-image.png):
+ * near-black surfaces, teal accent (#57BFA3), deep teal (#2E6B5C), warm
+ * off-white ink. Components may reference ONLY the semantic layer
+ * (--wfp-*); primitives exist for derivation and Studio reuse.
+ */
+
+:root {
+  /* primitives (light context) */
+  --wfp-teal-100: #dff5ec;
+  --wfp-teal-200: #b7e7d5;
+  --wfp-teal-300: #83d2b8;
+  --wfp-teal-400: #57bfa3;
+  --wfp-teal-500: #35a184;
+  --wfp-teal-600: #237f66;
+  --wfp-teal-700: #1f6b58;
+  --wfp-teal-800: #2e6b5c;
+  --wfp-teal-900: #1c443a;
+  --wfp-neutral-0: #ffffff;
+  --wfp-neutral-50: #fafaf6;
+  --wfp-neutral-100: #f0f0e9;
+  --wfp-neutral-200: #d9d9d0;
+  --wfp-neutral-300: #b3b3a8;
+  --wfp-neutral-400: #8a8a80;
+  --wfp-neutral-500: #6b6b62;
+  --wfp-neutral-600: #4a4a43;
+  --wfp-neutral-700: #32322c;
+  --wfp-neutral-800: #201f1b;
+  --wfp-neutral-900: #14140f;
+  --wfp-neutral-950: #0a0a08;
+
+  /* semantics — light (AA-validated at build time) */
+  --wfp-surface: var(--wfp-neutral-50);
+  --wfp-surface-raised: var(--wfp-neutral-0);
+  --wfp-surface-sunken: var(--wfp-neutral-100);
+  --wfp-ink: #161612;
+  --wfp-ink-muted: #4a4a43;
+  --wfp-ink-inverse: var(--wfp-neutral-50);
+  --wfp-accent: var(--wfp-teal-700);
+  --wfp-accent-strong: #17594a;
+  --wfp-accent-soft: var(--wfp-teal-100);
+  --wfp-border-subtle: var(--wfp-neutral-400);
+  --wfp-focus-ring: var(--wfp-teal-600);
+  --wfp-status-success: #1e7a4f;
+  --wfp-status-danger: #b3353b;
+  --wfp-status-warning: #8a5a10;
+  --wfp-status-neutral: var(--wfp-neutral-500);
+  --wfp-surface-danger-soft: #fbeaea;
+  --wfp-surface-warning-soft: #faf1de;
+  --wfp-surface-success-soft: #e5f3ec;
+
+  /* data-viz layer (§8.2): series marks need 3:1 vs surface (WCAG 1.4.11),
+   * hues pairwise-separated; the ramp is luminance-ordered. */
+  --wfp-viz-cat-1: #237f66;
+  --wfp-viz-cat-2: #a06a12;
+  --wfp-viz-cat-3: #7d4a6f;
+  --wfp-viz-cat-4: #46698c;
+  --wfp-viz-cat-5: #b0563f;
+  --wfp-viz-seq-1: #dff5ec;
+  --wfp-viz-seq-2: #b7e7d5;
+  --wfp-viz-seq-3: #83d2b8;
+  --wfp-viz-seq-4: #57bfa3;
+  --wfp-viz-seq-5: #237f66;
+  --wfp-viz-grid: var(--wfp-neutral-200);
+  --wfp-viz-axis: var(--wfp-ink-muted);
+  --wfp-viz-track: var(--wfp-surface-sunken);
+}
+
+[data-theme="dark"] {
+  --wfp-surface: var(--wfp-neutral-950);
+  --wfp-surface-raised: var(--wfp-neutral-900);
+  --wfp-surface-sunken: #060605;
+  --wfp-ink: var(--wfp-neutral-50);
+  --wfp-ink-muted: var(--wfp-neutral-300);
+  --wfp-ink-inverse: var(--wfp-neutral-950);
+  --wfp-accent: var(--wfp-teal-400);
+  --wfp-accent-strong: var(--wfp-teal-300);
+  --wfp-accent-soft: rgba(87, 191, 163, 0.16);
+  --wfp-border-subtle: var(--wfp-neutral-500);
+  --wfp-focus-ring: var(--wfp-teal-300);
+  --wfp-status-success: #6fd3a4;
+  --wfp-status-danger: #f0918f;
+  --wfp-status-warning: #e0b25c;
+  --wfp-status-neutral: var(--wfp-neutral-300);
+  --wfp-surface-danger-soft: rgba(201, 72, 77, 0.16);
+  --wfp-surface-warning-soft: rgba(199, 129, 31, 0.14);
+  --wfp-surface-success-soft: rgba(47, 158, 110, 0.16);
+
+  /* data-viz: light marks on the near-black surface, same hue families */
+  --wfp-viz-cat-1: #83d2b8;
+  --wfp-viz-cat-2: #d9a94e;
+  --wfp-viz-cat-3: #c58fb4;
+  --wfp-viz-cat-4: #8fb3d4;
+  --wfp-viz-cat-5: #e0937e;
+  --wfp-viz-seq-1: #1c443a;
+  --wfp-viz-seq-2: #237f66;
+  --wfp-viz-seq-3: #35a184;
+  --wfp-viz-seq-4: #57bfa3;
+  --wfp-viz-seq-5: #83d2b8;
+  --wfp-viz-grid: var(--wfp-neutral-800);
+  --wfp-viz-axis: var(--wfp-ink-muted);
+  --wfp-viz-track: var(--wfp-surface-sunken);
+}
+
+[data-theme="contrast"] {
+  --wfp-surface: #ffffff;
+  --wfp-surface-raised: #ffffff;
+  --wfp-surface-sunken: #ffffff;
+  --wfp-ink: #000000;
+  --wfp-ink-muted: #1a1a1a;
+  --wfp-ink-inverse: #ffffff;
+  --wfp-accent: #00563f;
+  --wfp-accent-strong: #003c2c;
+  --wfp-accent-soft: #ffffff;
+  --wfp-border-subtle: #000000;
+  --wfp-focus-ring: #000000;
+  --wfp-status-success: #005c33;
+  --wfp-status-danger: #8f1418;
+  --wfp-status-warning: #6b4400;
+  --wfp-status-neutral: #1a1a1a;
+  --wfp-surface-danger-soft: #ffffff;
+  --wfp-surface-warning-soft: #ffffff;
+  --wfp-surface-success-soft: #ffffff;
+}
+
+:root {
+  /* non-color tokens (theme-independent) */
+  --wfp-space-1: 4px;
+  --wfp-space-2: 8px;
+  --wfp-space-3: 12px;
+  --wfp-space-4: 16px;
+  --wfp-space-5: 24px;
+  --wfp-space-6: 32px;
+  --wfp-space-7: 48px;
+  --wfp-radius-sm: 4px;
+  --wfp-radius-md: 8px;
+  --wfp-radius-lg: 12px;
+  --wfp-font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --wfp-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --wfp-text-xs: 0.75rem;
+  --wfp-text-sm: 0.875rem;
+  --wfp-text-md: 1rem;
+  --wfp-text-lg: 1.25rem;
+  --wfp-text-xl: 1.625rem;
+  --wfp-motion-fast: 120ms ease-out;
+  --wfp-motion-base: 200ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --wfp-motion-fast: 0ms;
+    --wfp-motion-base: 0ms;
+  }
+}

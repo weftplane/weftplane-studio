@@ -1,0 +1,81 @@
+{{- /* Default-deny with the studio allowlist: ingress is the API port
+from the release namespace (+ allowedPeerNamespaces) and the ops port
+for the kubelet probes, scoped to networkPolicy.probeCIDR (probes
+originate on the node, outside every namespaceSelector). Egress is
+cluster DNS, the platform services studio is a client of (Core C1,
+Gateway C8, Lens ingest), and the Postgres backend. Core/Gateway/Lens
+are matched by pod label rather than a port list: their surfaces are
+multi-leg and pod-port lists rot (post-DNAT matching surfaces the
+backing pod's port, not 443). The database egress is port-pinned to
+networkPolicy.databaseCIDR — pin the CIDR per cluster in production. */}}
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "weftplane-studio.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "weftplane-studio.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "weftplane-studio.selectorLabels" . | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+        {{- range .Values.networkPolicy.allowedPeerNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.apiPort }}
+    {{- /* Kubelet probes come from the node (host-network), outside every
+    namespaceSelector: the ops port is admitted from probeCIDR only. The
+    default is a placeholder — pin the node/pod CIDR per cluster; never
+    widen it to 0.0.0.0/0. */}}
+    - from:
+        - ipBlock:
+            cidr: {{ .Values.networkPolicy.probeCIDR }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.opsPort }}
+  egress:
+    {{- /* Platform services studio calls directly (C1 Core, C8 Gateway,
+    C9 lens-ingest). Pod-scoped, any port: the peers are authenticated
+    platform services and their port sets change with their own charts. */}}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: weftplane-core
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: weftplane-gateway
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: weftplane-lens
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.networkPolicy.databaseCIDR }}
+      ports:
+        - protocol: TCP
+          port: 5432
+{{- end }}

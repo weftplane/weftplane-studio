@@ -1,0 +1,120 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  commit-lint:
+    # Push only: PR checkouts are merge commits, which can never match.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # push-side HEAD-only check; the dco job uses depth 0
+      - name: Lint latest commit (subject + DCO)
+        run: |
+          fail=0
+          subject="$(git log -1 --pretty=%s)"
+          echo "Latest commit subject: ${subject}"
+          printf '%s' "${subject}" | grep -Eq '^(feat|fix|docs|chore|refactor|test|ci|build|perf|revert)(\(.+\))?(!)?: .+' || {
+            echo "::error title=commit-lint::Subject does not follow Conventional Commits: $subject"
+            fail=1
+          }
+          printf '%s' "$(git log -1 --pretty=%b)" | grep -q '^Signed-off-by: ' || {
+            echo "::error title=commit-lint::Latest commit is missing a DCO sign-off (git commit -s)"
+            fail=1
+          }
+          exit $fail
+
+  dco:
+    # PR check: every non-merge commit in the PR must carry a Signed-off-by
+    # trailer, verified from git history.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check DCO sign-offs
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          fail=0
+          for c in $(git log --no-merges --pretty=%H "origin/$BASE_REF..HEAD"); do
+            git show -s --format=%b "$c" | grep -q '^Signed-off-by: ' || {
+              echo "::error title=dco::Commit ${c} is missing a DCO sign-off (git commit -s)"
+              fail=1
+            }
+          done
+          exit $fail
+
+  go:
+    # No private modules in this go.mod (no github.com/weftplane/*
+    # imports), so no WEFTPLANE_MODULES_TOKEN indirection is needed here.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "${unformatted}" ]; then
+            echo "::error title=gofmt::Files need gofmt:"
+            echo "${unformatted}"
+            exit 1
+          fi
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      # -v: per-test lines keep any skip visible in the log (a silent
+      # skip must not read green).
+      - name: Test
+        run: go test -v ./...
+
+  chart-lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+      - name: Lint and render the chart
+        run: |
+          helm lint chart/weftplane-studio
+          make chart-template
+
+  osv-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Scan go.mod
+        uses: google/osv-scanner/actions/scanner@459ca69939984dc05f15b77720aa81c672aeb5cc # v2
+        with:
+          scan-args: |-
+            --lockfile
+            go.mod
