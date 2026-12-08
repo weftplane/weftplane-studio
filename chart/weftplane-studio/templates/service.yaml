@@ -12,6 +12,9 @@ spec:
       port: {{ .Values.service.apiPort }}
       targetPort: api
       protocol: TCP
+      {{- if and (eq .Values.service.type "NodePort") .Values.service.nodePort }}
+      nodePort: {{ .Values.service.nodePort | int }}
+      {{- end }}
     - name: ops
       port: {{ .Values.service.opsPort }}
       targetPort: ops

@@ -15,6 +15,9 @@ opsPort: 8082
 
 service:
   type: ClusterIP
+  # NodePort for the api port — honored only when type is NodePort.
+  # Empty lets the cluster auto-assign.
+  nodePort: ""
   apiPort: 9447
   opsPort: 8082
 
