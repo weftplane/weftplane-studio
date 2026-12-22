@@ -75,8 +75,8 @@ render when `executor.enabled` is set with `replicaCount != 1`
   token is mounted only when `gateway.url` is set), default-deny
   NetworkPolicy, and `weftplane.io/studio: "true"` pod labels.
 
-The v1.0.1 release ships chart **1.0.1** with `appVersion: 1.0.0`; because
-the tag defaults to `v` + appVersion, its default image is
+Tag `v1.0.1` contains chart **1.0.1** with `appVersion: 1.0.0`; because the
+image tag defaults to `v` + appVersion, the chart's default image is
 `ghcr.io/weftplane/weftplane-studio:v1.0.0`. The chart package is not yet
 published to GHCR; umbrella v1.2.3 vendors chart 1.0.1 (disabled by default).
 
