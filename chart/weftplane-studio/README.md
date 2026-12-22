@@ -6,6 +6,11 @@ TLS REST API on **9447** (OpenAPI at `/openapi.json`) and the
 unauthenticated ops surface on **8082** (`/healthz`, `/readyz`,
 `/metrics`).
 
+Chart **1.0.1** ships `appVersion: 1.0.0`; the default image tag is `v` +
+appVersion (`ghcr.io/weftplane/weftplane-studio:v1.0.0`). The chart package
+is not yet published to GHCR; umbrella chart v1.2.3 vendors this chart
+(disabled by default).
+
 ## Prerequisites
 
 1. **Database schema + role.** Studio owns exactly the `studio` schema.
@@ -23,22 +28,42 @@ unauthenticated ops surface on **8082** (`/healthz`, `/readyz`,
    GRANT studio TO studio_login;
    ```
 
-2. **Secrets** (all `secretKeyRef` — never plain values):
+2. **Credentials** (secrets are all `secretKeyRef` — never plain values):
    - `database.existingSecret` — key `url`: the studio DSN.
    - `core.servicePrincipal.existingSecret` — key `credential`: the
-     sa/studio credential for Core/Gateway calls.
+     sa/studio credential for Core calls only.
+   - Gateway credential — **not** from the service principal Secret: when
+     `gateway.url` is set, the chart projects a ServiceAccount token
+     (audience `gateway.audience`, default `weftplane-gateway`; file
+     `gateway.tokenPath`, default
+     `/var/run/secrets/weftplane/gateway-token`) and exports its path as
+     `STUDIO_GATEWAY_CREDENTIAL_FILE`. Kubelet rotates the token and it is
+     re-read per request. The file is required in-cluster when
+     `STUDIO_GATEWAY_URL` is set.
    - `tls.existingSecret` — keys `tls.crt`/`tls.key` for the API port.
 
-3. **Core.** `core.url` is REQUIRED in-cluster: the process fails fast
-   without it (authn has no JWKS source). Dev posture (no `KUBERNETES_SERVICE_HOST`)
-   logs loudly and fails closed per request instead.
+3. **Core.** `core.url` and `core.servicePrincipal.existingSecret` are
+   REQUIRED in-cluster: the process fails fast without them (authn has no
+   JWKS source; policy/catalog have no credential). Dev posture (no
+   `KUBERNETES_SERVICE_HOST`) logs loudly and fails closed per request
+   instead.
+
+4. **Executor** (`executor.enabled`, default `false`). Enabling requires
+   `core.url`, `core.servicePrincipal.existingSecret`, `gateway.url` (and
+   its projected credential above), and `executor.evalModel`, and
+   `replicaCount: 1`. The executor is a single-writer loop; the template
+   fails rendering when `executor.enabled` is set with `replicaCount != 1`.
 
 ## Posture
 
-- The ServiceAccount is created with `automountServiceAccountToken: false`
-  and the chart renders **no RBAC rules**: studio issues no API-server
-  calls (the sandbox path is Core-mediated). Its only credential is the
-  secretKeyRef-injected service principal.
+- The ServiceAccount is named `studio` (`serviceAccount.name`), created
+  with `automountServiceAccountToken: false`, and the chart renders **no
+  RBAC rules**: studio issues no API-server calls (the sandbox path is
+  Core-mediated). Credentials are the secretKeyRef-injected Core service
+  principal, plus — only when `gateway.url` is set — a projected SA token
+  volume (audience `gateway.audience`, 3600 s expiry) for the Gateway
+  exchange. The SA name is the gateway's studio identity class
+  (`sa/studio`).
 - `networkPolicy.enabled` (default) default-denies: ingress is the API
   port from the release namespace plus `allowedPeerNamespaces`, plus the
   ops port for kubelet probes from `probeCIDR` (pin it); egress is Core,
