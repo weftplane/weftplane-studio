@@ -1,118 +1,129 @@
 # weftplane-studio
 
-The authoring and evaluation surface of the [Weftplane](https://github.com/weftplane/weftplane)
-platform: agent composition from digest-pinned catalog pieces, eval sets
-with built-in graders, and sandbox test runs
-([docs/design-studio.md](docs/design-studio.md) §1).
+Agent composition and evaluation for [Weftplane](https://github.com/weftplane/weftplane):
+assemble draft agent definitions from digest-pinned catalog pieces, author
+eval sets and graders, drive graded evaluation in a Core-mediated `SandboxRun`
+(see the executor wiring note below), and author/validate `AgentWorkflow`
+documents.
 
-Part of the [Weftplane](https://github.com/weftplane/weftplane) platform.
+**Status:** Alpha.
 
-## Status
+Studio is an optional management-plane add-on (D-studio-01): it sits on no
+deploy/inference critical path, so its failure degrades authoring only. It is
+not a runtime, catalog, policy engine, or telemetry store, and it never calls
+the Kubernetes API — sandbox `SandboxRun` CRs are composed by Studio and
+written through Core, then reconciled by the Operator.
 
-Alpha — implemented per [docs/design-studio.md](docs/design-studio.md).
-Studio is an optional management-plane add-on (D-studio-01): its failure
-degrades authoring only and it sits on no deploy/inference critical path.
-This repository is private and the module is **not released**; the
-umbrella chart carries no studio dependency.
+## Capabilities
 
-## What it is
+- **Composition** (`internal/composition`): drafts from digest-pinned catalog
+  referrals; every save forks an immutable, content-addressed revision; catalog
+  browsing relays Core's `/v1/artifacts` proxy. Publish re-validates pins and
+  runs a per-piece policy pre-check through Core's `/v1/resolve` proxy (Gate
+  rules apply; no Studio bypass).
+- **Eval sets** (`internal/evalsets`): versioned case sets with immutable
+  published versions and built-in graders — `exact-match`, `contains`,
+  `regex`, `schema-json`, `numeric-tolerance`, `tool-sequence`, and
+  `llm-judge` via Gateway. Persisted eval data and grader prose pass through
+  the Lens redaction ruleset.
+- **Runs** (`internal/runs`, `internal/executor`, `internal/sandbox`): manifest
+  validation, budget clamping, results/compare/cancel endpoints, redacted
+  transcripts (16 KiB per-message cap), and a crash-resumable single-run
+  lifecycle driver (`queued → provisioning → running → finalizing →
+  succeeded|failed|expired|cancelled`, with `budget-exhausted` as a failure
+  modifier). Sandbox composition emits a `SandboxRun` with an inline,
+  hash-verified definition (≤256 KiB), TTL cap (8 h), egress profiles
+  `gateway` / `gateway+lens`, and applied budget caps.
+- **Workflows** (`internal/workflows`): `AgentWorkflow` authoring and
+  write-time validation only — no execution/controller in alpha.
+- **Authz** (`internal/authz`): Core-issued JWT validation via Core JWKS,
+  introspected role re-check, and a configurable role→capability table
+  (`STUDIO_ROLE_CAPABILITIES`; alpha default `viewer` read, `author`/
+  `deployer` read+write, `publisher`/`admin` add publish).
+- **UI** (`web/`): React + Vite SPA served by `studio-api` — catalog browser,
+  draft composer, revision history, and login (eval-set, run, and workflow UI
+  is not built yet; their backend APIs exist).
 
-- **Composer** (`internal/composition`) — assembles draft
-  `AgentDefinition`s from digest-pinned catalog referrals; every save
-  forks an immutable, content-addressed revision; publish is
-  Core-mediated (Registry validate ∥ Gate pre-check) with zero policy
-  exemptions (§3.4).
-- **Eval sets** (`internal/evalsets`) — versioned case datasets with the
-  built-in graders (exact-match, contains, regex, schema-json,
-  numeric-tolerance, tool-sequence, llm-judge via Gateway); `POST
-  …/eval-sets/{id}/versions` freezes a new immutable published version
-  (§4).
-- **Runs** (`internal/runs`, `internal/executor`) — manifest validation,
-  budget clamping against the workspace ceiling, transcript redaction
-  (Lens ruleset, 16 KiB per-message cap), and the §5.2 single-run
-  lifecycle driver: a crash-resumable loop from `queued` through
-  provisioning/eval/teardown to a terminal state.
-- **Authz** (`internal/authz`) — Core-issued JWT validation against
-  Core's JWKS, introspected role re-check, and the role→capability
-  table shipped as config data (`STUDIO_ROLE_CAPABILITIES`).
+Executor wiring: `STUDIO_EXECUTOR_ENABLED` defaults off. The executor uses
+the real `CoreSandbox` and `GatewayEval` adapters: `CoreSandbox` calls Core
+`POST /v1/sandboxes`, `GET /v1/sandboxes/{name}`, and
+`POST /v1/sandboxes/{name}/teardown` (a non-problem 404 surfaces as
+`ErrSandboxRouteAbsent`, so enabled runs back off and hold in `provisioning`
+until the provision deadline); `GatewayEval` drives eval sessions through
+the Gateway run lease and `/v1/infer`. `executor.New` requires Gateway,
+Core, and Eval collaborators, and boot fails fast when the executor is
+enabled without `STUDIO_CORE_URL` + `STUDIO_SERVICE_PRINCIPAL`,
+`STUDIO_GATEWAY_URL`, or `STUDIO_EVAL_MODEL`. The chart template refuses to
+render when `executor.enabled` is set with `replicaCount != 1`
+(single-writer loop).
 
-Studio is not a runtime, not a catalog, and **never touches the
-Kubernetes API** (D-13): sandbox namespaces are created by Core writing
-the `SandboxRun` CR, which the Operator reconciles. Studio's only direct
-spoke calls are Core (C1) and Gateway (C8 token exchange + `/v1/infer`).
+## Components and ports
 
-## Components
+- `cmd/studio-api` — Go binary. TLS REST API on **9447** (OpenAPI 3.1 at
+  `/openapi.json`, source `api/openapi.yaml`) and unauthenticated ops surface
+  on **8082** (`/healthz`, `/readyz`, `/metrics`). In-cluster,
+  `STUDIO_DATABASE_URL`, TLS cert/key, `STUDIO_CORE_URL`, and
+  `STUDIO_SERVICE_PRINCIPAL` are required, plus
+  `STUDIO_GATEWAY_CREDENTIAL_FILE` when `STUDIO_GATEWAY_URL` is set (fail
+  fast).
+- `web/` — `studio-ui` SPA; embedded into the binary with the `studioembed`
+  build tag or served from `STUDIO_STATIC_DIR`.
+- `migrations/` — embedded Postgres migrations for the `studio` schema,
+  applied in filename order and recorded in `studio.schema_migrations`.
+- `chart/weftplane-studio` — Helm chart with ServiceAccount `studio` (no
+  RBAC rules, `automountServiceAccountToken: false`; the projected Gateway
+  token is mounted only when `gateway.url` is set), default-deny
+  NetworkPolicy, and `weftplane.io/studio: "true"` pod labels.
 
-- `cmd/studio-api` — the `studio-api` binary (Go): TLS REST API on
-  **9447** (contract C13 — `api/openapi.yaml`, served at
-  `/openapi.json`) and an unauthenticated ops port on **8082**
-  (`/healthz`, `/readyz`, `/metrics`).
-- `web/` — the `studio-ui` SPA (React + Vite), served by `studio-api` as
-  embedded static assets.
-- `chart/weftplane-studio` — the Helm chart. `migrations/` — embedded,
-  expand-only Postgres migrations for the `studio` schema.
+The v1.0.1 release ships chart **1.0.1** with `appVersion: 1.0.0`; because
+the tag defaults to `v` + appVersion, its default image is
+`ghcr.io/weftplane/weftplane-studio:v1.0.0`. The chart package is not yet
+published to GHCR; umbrella v1.2.3 vendors chart 1.0.1 (disabled by default).
 
 ## Deploying
 
-Install `chart/weftplane-studio` — see
+Install `chart/weftplane-studio`. See
 [chart/weftplane-studio/README.md](chart/weftplane-studio/README.md) for
-prerequisites (studio schema/role provisioning, secret-keyRef set,
-required `core.url`). The pod mounts no ServiceAccount token and the
-chart renders no RBAC rules: the only credential is the `sa/studio`
-service principal, injected via `secretKeyRef`.
+prerequisites (database schema/role, TLS/DB/service-principal Secrets,
+required `core.url`, projected Gateway token when `gateway.url` is set, and
+executor prerequisites). Commonly set environment variables (defaults from
+`internal/config/config.go`):
 
-Environment an operator most commonly sets (names and defaults from
-`internal/config/config.go`; the chart wires them via values):
-
-| Env | Default | Purpose |
+| Variable | Default | Purpose |
 |---|---|---|
-| `STUDIO_CORE_URL` | — | Core C1 base URL; required in-cluster (fail fast) |
-| `STUDIO_GATEWAY_URL` | — | Gateway C8 base URL; unset disables run/judge surfaces |
-| `STUDIO_DATABASE_URL` | — (secret) | DSN; the role owns exactly the `studio` schema |
-| `STUDIO_SERVICE_PRINCIPAL` | — (secret) | sa/studio credential; never logged |
-| `STUDIO_BUDGET_TOKEN_CAP_DEFAULT` | `200000` | Default run budget token cap |
-| `STUDIO_BUDGET_COST_CAP_MICROS_DEFAULT` | `5000000` | Default run budget cost cap (micros) |
+| `STUDIO_DATABASE_URL` | — (secret) | Studio DSN; role owns the `studio` schema |
+| `STUDIO_CORE_URL` | — | Core C1 base URL; required in-cluster |
+| `STUDIO_SERVICE_PRINCIPAL` | — (secret) | `sa/studio` credential for Core calls only; never logged |
+| `STUDIO_TLS_CERT` / `STUDIO_TLS_KEY` | — (secret) | API TLS material; required in-cluster |
+| `STUDIO_GATEWAY_URL` | — | Gateway C8 URL; unset leaves `llm-judge` not-configured and the executor without its Gateway collaborator |
+| `STUDIO_GATEWAY_CREDENTIAL_FILE` | — (chart: `/var/run/secrets/weftplane/gateway-token`) | Projected SA token file (audience `weftplane-gateway`; kubelet-rotated, re-read per request) for Gateway exchange; required in-cluster when `STUDIO_GATEWAY_URL` is set |
+| `STUDIO_EXECUTOR_ENABLED` | `false` | Boot the run lifecycle driver (requires Gateway, Core, and Eval collaborators) |
+| `STUDIO_EVAL_MODEL` | — | Model the eval sessions ride through Gateway; required when the executor is enabled |
+| `STUDIO_BUDGET_TOKEN_CAP_DEFAULT` | `200000` | Default run token budget cap |
+| `STUDIO_BUDGET_COST_CAP_MICROS_DEFAULT` | `5000000` | Default run cost cap (micros) |
 | `STUDIO_WORKSPACE_SANDBOX_LIMIT` | `3` | Concurrent sandboxes per workspace |
-| `STUDIO_TRANSCRIPT_MESSAGE_CAP` | `16384` | Per-message transcript cap (bytes) |
-| `STUDIO_EXECUTOR_ENABLED` | `false` | Boots the §5.2 run lifecycle driver |
-
-`STUDIO_EXECUTOR_ENABLED` stays off unless the Core sandbox route
-(OQ-studio-03) and the eval adapter (OQ-studio-02) are deployed: an
-enabled executor without them fails every run honestly after the
-provision deadline — worse than not starting.
-
-## Run lifecycle
-
-One run = one manifest (`POST /v1/workspaces/{ws}/runs` → `202
-{runId}`) driven by the in-process executor (§5.2): validate and clamp
-the budget, register it with the Gateway, exchange the run lease
-(`wp:sbx:{runId}`), request the sandbox via Core, poll `SandboxRun`
-conditions, drive the eval protocol, persist redacted results and
-transcripts, then request teardown. Run state (`queued → provisioning →
-running → finalizing → succeeded | failed | expired | cancelled`, with
-`budget-exhausted` as a terminal failure modifier) is Studio's own eval
-truth; CR conditions are infra truth, polled through Core. Phases are
-idempotent — a crash mid-run resumes from the row's status.
-
-## Documentation
-
-- [`docs/design-studio.md`](docs/design-studio.md) — architecture truth
-  (mirrored from the envision workspace).
-- [`docs/plan-studio.md`](docs/plan-studio.md) — Phase-7 milestones,
-  work breakdown, test plan, risks.
-- [`api/openapi.yaml`](api/openapi.yaml) — the Studio REST contract (C13).
-- [`chart/weftplane-studio/README.md`](chart/weftplane-studio/README.md)
-  — chart prerequisites and posture.
 
 ## Development
 
-```
+```sh
 make build            # bin/studio-api
 make test             # go test ./...
-make lint             # gofmt check + vet (CI parity)
-make chart-template   # render the chart (dev + strict postures)
+make lint             # gofmt check + vet + build
+make chart-template   # render dev + strict chart postures
 make run              # dev posture; requires STUDIO_DATABASE_URL
 ```
+
+Web UI: `cd web && npm ci && npm run dev` (Vite on :5173, proxies `/auth`,
+`/v1`, and `/csp-report` to :9447).
+
+## Documentation
+
+- [docs/design-studio.md](docs/design-studio.md) — architecture truth
+- [docs/plan-studio.md](docs/plan-studio.md) — Phase-7 milestones, work
+  breakdown, test plan, risks
+- [api/openapi.yaml](api/openapi.yaml) — Studio REST API contract
+- [chart/weftplane-studio/README.md](chart/weftplane-studio/README.md) — chart
+  prerequisites and posture
 
 ## License
 
