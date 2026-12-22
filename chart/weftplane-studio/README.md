@@ -6,10 +6,13 @@ TLS REST API on **9447** (OpenAPI at `/openapi.json`) and the
 unauthenticated ops surface on **8082** (`/healthz`, `/readyz`,
 `/metrics`).
 
-Chart **1.0.1** ships `appVersion: 1.0.0`; the default image tag is `v` +
-appVersion (`ghcr.io/weftplane/weftplane-studio:v1.0.0`). The chart package
-is not yet published to GHCR; umbrella chart v1.2.3 vendors this chart
-(disabled by default).
+Chart **1.0.1** is published to GHCR
+(`oci://ghcr.io/weftplane/weftplane-studio --version 1.0.1`). The release
+workflow packages it with `appVersion: 1.0.1`, so the published chart defaults
+to image `ghcr.io/weftplane/weftplane-studio:v1.0.1`. The source chart keeps
+`appVersion: 1.0.0`, so installing from a checkout (or the copy vendored by
+umbrella chart v1.2.3, disabled by default) defaults to
+`ghcr.io/weftplane/weftplane-studio:v1.0.0`.
 
 ## Prerequisites
 

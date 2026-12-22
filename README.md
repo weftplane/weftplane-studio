@@ -76,13 +76,17 @@ render when `executor.enabled` is set with `replicaCount != 1`
   NetworkPolicy, and `weftplane.io/studio: "true"` pod labels.
 
 Tag `v1.0.1` contains chart **1.0.1** with `appVersion: 1.0.0`; because the
-image tag defaults to `v` + appVersion, the chart's default image is
-`ghcr.io/weftplane/weftplane-studio:v1.0.0`. The chart package is not yet
-published to GHCR; umbrella v1.2.3 vendors chart 1.0.1 (disabled by default).
+image tag defaults to `v` + appVersion, the checked-in chart defaults to
+`ghcr.io/weftplane/weftplane-studio:v1.0.0`. The release workflow publishes
+chart 1.0.1 to GHCR with `appVersion: 1.0.1`, so the published chart defaults
+to image `v1.0.1` (both `v1.0.0` and `v1.0.1` images are published). Umbrella
+v1.2.3 vendors chart 1.0.1 (disabled by default).
 
 ## Deploying
 
-Install `chart/weftplane-studio`. See
+Install from GHCR with
+`helm install weftplane-studio oci://ghcr.io/weftplane/weftplane-studio --version 1.0.1`,
+or from `chart/weftplane-studio`. See
 [chart/weftplane-studio/README.md](chart/weftplane-studio/README.md) for
 prerequisites (database schema/role, TLS/DB/service-principal Secrets,
 required `core.url`, projected Gateway token when `gateway.url` is set, and
