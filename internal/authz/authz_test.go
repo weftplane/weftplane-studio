@@ -449,6 +449,39 @@ func TestIntrospectorRoleResolution(t *testing.T) {
 	}
 }
 
+func TestIntrospectorResolvesWorkspaceByUUID(t *testing.T) {
+	const wsID = "11111111-1111-7111-8111-111111111111"
+	is := newIntrospectionServer(t, `{"principal":{"type":"user","id":"user-1"},"bindings":[
+		{"scope":"workspace","workspace":"acme","workspaceId":"11111111-1111-7111-8111-111111111111","role":"author"}]}`)
+	i := NewIntrospector(is.srv.URL, time.Minute)
+	role, err := i.Role(context.Background(), "test-token", wsID)
+	if err != nil {
+		t.Fatalf("role: %v", err)
+	}
+	if role != "author" {
+		t.Fatalf("workspace UUID must match workspaceId with a different display name: %q", role)
+	}
+	role, err = i.Role(context.Background(), "test-token", "acme")
+	if err != nil {
+		t.Fatalf("role by display name: %v", err)
+	}
+	if role != "" {
+		t.Fatalf("display name must not match a binding that carries workspaceId: %q", role)
+	}
+
+	// Legacy bindings without workspaceId still resolve by display value.
+	isLegacy := newIntrospectionServer(t, `{"principal":{"type":"user","id":"user-1"},"bindings":[
+		{"scope":"workspace","workspace":"acme","role":"viewer"}]}`)
+	iLegacy := NewIntrospector(isLegacy.srv.URL, time.Minute)
+	role, err = iLegacy.Role(context.Background(), "test-token", "acme")
+	if err != nil {
+		t.Fatalf("legacy role: %v", err)
+	}
+	if role != "viewer" {
+		t.Fatalf("legacy display-name binding must still match: %q", role)
+	}
+}
+
 func TestIntrospectorCacheAndDegradation(t *testing.T) {
 	is := newIntrospectionServer(t, `{"principal":{"type":"user","id":"u"},"bindings":[
 		{"scope":"workspace","workspace":"ws-1","role":"author"}]}`)

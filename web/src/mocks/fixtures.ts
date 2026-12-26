@@ -14,14 +14,15 @@ export const REVISION_HASH_6 = hex("c41d");
 export const RELEASE_DIGEST = hex("feed");
 
 export const WORKSPACE = "acme";
-export const DEMO_DRAFT_ID = "d-sre-triage";
+export const WORKSPACE_ID = "11111111-1111-7111-8111-111111111111";
+export const DEMO_DRAFT_ID = "22222222-2222-7222-8222-222222222222";
 
 export const catalogEntries: CatalogEntry[] = [
   {
     id: "c-triage-system",
     kind: "prompt",
     name: "triage-system",
-    workspaceId: WORKSPACE,
+    workspaceId: WORKSPACE_ID,
     description: "System prompt for incident triage.",
     latest: { version: "2.0.1", digest: DIGEST_TRIAGE, policy_state: "clear" },
     curation: "verified",
@@ -31,7 +32,7 @@ export const catalogEntries: CatalogEntry[] = [
     id: "c-sre-profile",
     kind: "prompt",
     name: "sre-profile",
-    workspaceId: WORKSPACE,
+    workspaceId: WORKSPACE_ID,
     description: "Model profile prompt for SRE assistants.",
     latest: { version: "1.0.0", digest: DIGEST_PROFILE, policy_state: "clear" },
     curation: "verified",
@@ -41,7 +42,7 @@ export const catalogEntries: CatalogEntry[] = [
     id: "c-incident-writeup",
     kind: "skill",
     name: "incident-writeup",
-    workspaceId: WORKSPACE,
+    workspaceId: WORKSPACE_ID,
     description: "Writes the post-incident summary from a timeline.",
     latest: { version: "0.9.0", digest: DIGEST_WRITEUP, policy_state: "pending" },
     curation: "reviewed",
@@ -51,7 +52,7 @@ export const catalogEntries: CatalogEntry[] = [
     id: "c-kubernetes-mcp",
     kind: "mcp",
     name: "kubernetes-mcp",
-    workspaceId: WORKSPACE,
+    workspaceId: WORKSPACE_ID,
     description: "MCP server exposing read-only cluster queries.",
     latest: { version: "1.4.2", digest: DIGEST_K8S_MCP, policy_state: "clear" },
     curation: "reviewed",
@@ -61,7 +62,7 @@ export const catalogEntries: CatalogEntry[] = [
     id: "c-kubernetes-logs",
     kind: "tool",
     name: "kubernetes-logs",
-    workspaceId: WORKSPACE,
+    workspaceId: WORKSPACE_ID,
     description: "Out-of-catalog log fetcher; resolved via the external sentinel.",
     latest: { version: "2.1.0", digest: DIGEST_K8S_LOGS, policy_state: "clear" },
     curation: "community",
@@ -71,7 +72,7 @@ export const catalogEntries: CatalogEntry[] = [
     id: "c-legacy-runner",
     kind: "subAgent",
     name: "legacy-runner",
-    workspaceId: WORKSPACE,
+    workspaceId: WORKSPACE_ID,
     description: "Unmaintained sub-agent; publish-time checks reject it.",
     latest: { version: "0.3.0", digest: DIGEST_LEGACY_RUNNER, policy_state: "clear" },
     curation: "community",
@@ -149,7 +150,7 @@ export const revision6: RevisionBody = {
 // revision bodies above and are fetched separately.
 export const demoDraft: Draft = {
   id: DEMO_DRAFT_ID,
-  workspace_id: WORKSPACE,
+  workspace_id: WORKSPACE_ID,
   project_id: "p-sre",
   name: "sre-triage",
   status: "ready",

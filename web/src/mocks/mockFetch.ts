@@ -1,13 +1,14 @@
 import {
   DEMO_DRAFT_ID,
   WORKSPACE,
+  WORKSPACE_ID,
   catalogEntries,
   demoDraft,
   revision6,
   revision7,
   RELEASE_DIGEST,
 } from "./fixtures.js";
-import type { Digest, Draft, ProblemPiece, ReferralPiece, RevisionBody } from "../api/types.js";
+import type { CatalogEntry, Digest, Draft, ProblemPiece, ReferralPiece, RevisionBody } from "../api/types.js";
 import { canonicalJson } from "../lib/diff.js";
 import { pinError } from "../lib/pins.js";
 
@@ -80,7 +81,7 @@ async function route(url: URL, method: string, init?: RequestInit): Promise<Resp
 
   if (!bearerOf(init)) return UNAUTHENTICATED();
 
-  if (pathname === "/whoami") {
+  if (pathname === "/v1/whoami") {
     return json({
       principal: { type: "user", id: "u-ada", displayName: "Ada (mock session)" },
       bindings: [
@@ -88,6 +89,7 @@ async function route(url: URL, method: string, init?: RequestInit): Promise<Resp
           id: "b1",
           scope: "workspace",
           workspace: WORKSPACE,
+          workspaceId: WORKSPACE_ID,
           role: { name: "author" },
           subject: { type: "user", id: "u-ada" },
           createdAt: "2026-11-01T00:00:00Z",
@@ -96,6 +98,7 @@ async function route(url: URL, method: string, init?: RequestInit): Promise<Resp
           id: "b2",
           scope: "workspace",
           workspace: WORKSPACE,
+          workspaceId: WORKSPACE_ID,
           role: { name: "publisher" },
           subject: { type: "user", id: "u-ada" },
           createdAt: "2026-11-01T00:00:00Z",
@@ -110,8 +113,8 @@ async function route(url: URL, method: string, init?: RequestInit): Promise<Resp
 
   if (rest === "/catalog") {
     const kind = url.searchParams.get("kind");
-    const items = kind ? catalogEntries.filter((e) => e.kind === kind) : catalogEntries;
-    return json({ items, nextCursor: null });
+    const entries = kind ? catalogEntries.filter((e) => e.kind === kind) : catalogEntries;
+    return json({ results: entries.map(registryCatalogEntry), facets: {}, nextCursor: null });
   }
 
   if (rest === "/drafts" && method === "POST") {
@@ -130,7 +133,7 @@ async function route(url: URL, method: string, init?: RequestInit): Promise<Resp
     }
     const pieces = resolvePieces(refs);
     const revisionHash: Digest = `sha256:${await sha256Hex(canonicalJson({ base, values, pieces }))}`;
-    const id = `d-${crypto.randomUUID().slice(0, 8)}`;
+    const id = crypto.randomUUID();
     const revBody: RevisionBody = {
       schemaVersion: 1,
       name: String(name ?? "untitled"),
@@ -145,7 +148,7 @@ async function route(url: URL, method: string, init?: RequestInit): Promise<Resp
     state.revisions.push(revBody);
     const draft: Draft = {
       id,
-      workspace_id: WORKSPACE,
+      workspace_id: WORKSPACE_ID,
       project_id: "p-sre",
       name: revBody.name,
       status: "ready",
@@ -244,6 +247,24 @@ async function route(url: URL, method: string, init?: RequestInit): Promise<Resp
   }
 
   return problem(404, "https://weftplane.io/problems/not-found", "Not found");
+}
+
+// The mock relays the Registry C2/C3 browse shape (results/type/policyState/
+// cosignStatus) just as the real API does; listCatalog normalizes it.
+function registryCatalogEntry(e: CatalogEntry): Record<string, unknown> {
+  return {
+    id: e.id,
+    type: e.kind === "subAgent" ? "agent" : e.kind,
+    name: e.name,
+    workspaceId: e.workspaceId,
+    description: e.description,
+    deprecated: e.deprecated ?? false,
+    latest: e.latest
+      ? { version: e.latest.version, digest: e.latest.digest, policyState: e.latest.policy_state }
+      : undefined,
+    curation: e.curation,
+    cosignStatus: e.cosign_status,
+  };
 }
 
 function resolvePieces(refs: ReferralPiece[]): ReferralPiece[] {

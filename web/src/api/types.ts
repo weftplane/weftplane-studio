@@ -1,6 +1,6 @@
 // Served shapes conformed to the ratified Studio API spec (api/openapi.yaml,
-// contract C13). The catalog rows remain a UI narrowing of the Registry
-// C2/C3 shape, which the spec relays verbatim as an open object.
+// contract C13). The catalog rows are normalized from the Registry C2/C3
+// shape relayed verbatim by the API (see normalizeCatalogResponse in studio.ts).
 
 export type Digest = `sha256:${string}`;
 
@@ -8,9 +8,23 @@ export type ArtifactKind = "tool" | "mcp" | "skill" | "prompt" | "subAgent";
 
 export type PolicyState = "clear" | "pending";
 
-export type Curation = "community" | "reviewed" | "verified" | "featured";
+// Registry may grow curation/cosign labels beyond the initial set; unknown
+// strings are rendered verbatim rather than dropped.
+export type Curation =
+  | "community"
+  | "reviewed"
+  | "verified"
+  | "featured"
+  | "none"
+  | (string & {});
 
-export type CosignStatus = "verified" | "unsigned" | "untrusted" | "error";
+export type CosignStatus =
+  | "verified"
+  | "unsigned"
+  | "untrusted"
+  | "error"
+  | "none"
+  | (string & {});
 
 export type DraftStatus = "draft" | "ready" | "publishing" | "published" | "failed";
 
@@ -100,6 +114,7 @@ export interface RoleBinding {
   id?: string;
   scope: string;
   workspace?: string;
+  workspaceId?: string;
   project?: string;
   role: RoleRef;
   subject: { type: string; id: string };

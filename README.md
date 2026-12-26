@@ -75,17 +75,23 @@ render when `executor.enabled` is set with `replicaCount != 1`
   token is mounted only when `gateway.url` is set), default-deny
   NetworkPolicy, and `weftplane.io/studio: "true"` pod labels.
 
-Tag `v1.0.1` contains chart **1.0.1** with `appVersion: 1.0.0`; because the
-image tag defaults to `v` + appVersion, the checked-in chart defaults to
-`ghcr.io/weftplane/weftplane-studio:v1.0.0`. The release workflow publishes
-chart 1.0.1 to GHCR with `appVersion: 1.0.1`, so the published chart defaults
-to image `v1.0.1` (both `v1.0.0` and `v1.0.1` images are published). Umbrella
-v1.2.3 vendors chart 1.0.1 (disabled by default).
+Tag `v1.0.2` contains chart **1.0.2** with `appVersion: 1.0.2`; because the
+image tag defaults to `v` + appVersion, both the checked-in chart and the chart
+published to GHCR default to `ghcr.io/weftplane/weftplane-studio:v1.0.2`.
+Umbrella v1.2.4 vendors chart 1.0.2 (disabled by default).
+
+v1.0.2 fixes the SPA's `/v1/whoami` path and workspace-UUID selection,
+normalizes the Registry catalog response shape, resolves UUID workspace bindings
+server-side, validates canonical lowercase workspace/draft UUID path
+parameters before database access, fixes first-page keyset pagination for
+drafts and workflows, and serializes migrations across replicas with a Postgres
+advisory lock. It requires **Core v1.0.9+** (`workspaceId` in whoami bindings)
+for the workspace-UUID flow. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Deploying
 
 Install from GHCR with
-`helm install weftplane-studio oci://ghcr.io/weftplane/weftplane-studio --version 1.0.1`,
+`helm install weftplane-studio oci://ghcr.io/weftplane/weftplane-studio --version 1.0.2`,
 or from `chart/weftplane-studio`. See
 [chart/weftplane-studio/README.md](chart/weftplane-studio/README.md) for
 prerequisites (database schema/role, TLS/DB/service-principal Secrets,
@@ -126,6 +132,7 @@ Web UI: `cd web && npm ci && npm run dev` (Vite on :5173, proxies `/auth`,
 - [docs/plan-studio.md](docs/plan-studio.md) — Phase-7 milestones, work
   breakdown, test plan, risks
 - [api/openapi.yaml](api/openapi.yaml) — Studio REST API contract
+- [CHANGELOG.md](CHANGELOG.md) — release history
 - [chart/weftplane-studio/README.md](chart/weftplane-studio/README.md) — chart
   prerequisites and posture
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"sort"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -22,6 +23,9 @@ create table if not exists studio.schema_migrations (
 	name text primary key,
 	applied_at timestamptz not null default now()
 );`
+
+// migrateAdvisoryLockKey serializes Migrate across replicas ("WPSTUDIO").
+const migrateAdvisoryLockKey int64 = 0x575053545544494f
 
 // Store wraps the pgx pool.
 type Store struct {
@@ -56,6 +60,28 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return fmt.Errorf("store: acquire: %w", err)
 	}
 	defer conn.Release()
+
+	// Replicas race on the shared migrations ledger; serialize bootstrap and
+	// apply with a session lock held on the same connection.
+	acquired := false
+	defer func() {
+		if !acquired {
+			return
+		}
+		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		var released bool
+		if err := conn.QueryRow(unlockCtx, `select pg_advisory_unlock($1)`, migrateAdvisoryLockKey).Scan(&released); err != nil || !released {
+			// Never return a pooled connection that may still hold the lock.
+			if c := conn.Hijack(); c != nil {
+				_ = c.Close(unlockCtx)
+			}
+		}
+	}()
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock($1)`, migrateAdvisoryLockKey); err != nil {
+		return fmt.Errorf("store: migrate lock: %w", err)
+	}
+	acquired = true
 
 	if _, err := conn.Exec(ctx, bootstrap); err != nil {
 		return fmt.Errorf("store: bootstrap: %w", err)

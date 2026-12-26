@@ -252,6 +252,8 @@ paths:
           headers:
             X-Next-Cursor:
               $ref: "#/components/headers/XNextCursor"
+        "400":
+          $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
 
@@ -269,6 +271,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Draft" }
+        "400":
+          $ref: "#/components/responses/Problem"
         "404":
           $ref: "#/components/responses/Problem"
         default:
@@ -301,6 +305,8 @@ paths:
           $ref: "#/components/responses/StudioDraftConflict"
         "422":
           $ref: "#/components/responses/StudioPinInvalid"
+        "400":
+          $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
     delete:
@@ -312,6 +318,8 @@ paths:
       responses:
         "204":
           description: Deleted.
+        "400":
+          $ref: "#/components/responses/Problem"
         "404":
           $ref: "#/components/responses/Problem"
         default:
@@ -350,6 +358,8 @@ paths:
           $ref: "#/components/responses/StudioDraftConflict"
         "422":
           $ref: "#/components/responses/StudioPinInvalid"
+        "400":
+          $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
     get:
@@ -372,6 +382,8 @@ paths:
                     type: array
                     items: { $ref: "#/components/schemas/DraftRevision" }
                 required: [items]
+        "400":
+          $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
 
@@ -399,6 +411,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DraftRevision" }
+        "400":
+          $ref: "#/components/responses/Problem"
         "404":
           $ref: "#/components/responses/Problem"
         default:
@@ -414,7 +428,10 @@ paths:
         Studio's catalog lists only `own ∪ share-grants ∪
         verified/featured` (visibility-governed), relayed verbatim from
         Core — the artifact surface follows C1's proxy convention of
-        relaying Registry C2/C3 response shapes. Requires `drafts:read`.
+        relaying Registry C2/C3 response shapes. The SPA normalizes the
+        relayed page (`type: "agent"` → `subAgent`, `latest.policyState`,
+        `cosignStatus`, and legacy `{items}` responses). Requires
+        `drafts:read`.
       operationId: browseCatalog
       parameters:
         - name: kind
@@ -424,10 +441,15 @@ paths:
         - $ref: "#/components/parameters/Limit"
       responses:
         "200":
-          description: A page of catalog entries (Registry C2/C3 shape, relayed).
+          description: >
+            A Registry C2/C3 browse page relayed verbatim: `results[]`
+            (entries carry `type`, `latest.policyState`, `cosignStatus`),
+            `facets`, and `nextCursor`.
           content:
             application/json:
               schema: { type: object }
+        "400":
+          $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
 
@@ -473,6 +495,8 @@ paths:
           $ref: "#/components/responses/StudioNotPublishable"
         "422":
           $ref: "#/components/responses/StudioPinInvalid"
+        "400":
+          $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
 
@@ -877,11 +901,13 @@ components:
       name: workspaceId
       in: path
       required: true
+      description: Canonical lowercase workspace UUID. Malformed or non-lowercase values are rejected with 400 invalid-input before handlers run.
       schema: { type: string, format: uuid }
     DraftId:
       name: draftId
       in: path
       required: true
+      description: Canonical lowercase draft UUID. Malformed or non-lowercase values are rejected with 400 invalid-input before handlers run.
       schema: { type: string, format: uuid }
     SetId:
       name: setId
@@ -1001,7 +1027,10 @@ components:
 
     Whoami:
       type: object
-      description: Relayed from Core — studio does not interpret bindings itself.
+      description: >
+        Relayed from Core — studio resolves workspace-scope bindings by
+        `workspaceId` (UUID) when present; bindings without `workspaceId`
+        fall back to the legacy `workspace` value.
       properties:
         principal:
           type: object
@@ -1015,7 +1044,8 @@ components:
             type: object
             properties:
               scope: { type: string }
-              workspace: { type: string }
+              workspace: { type: string, description: Workspace display name. }
+              workspaceId: { type: string, format: uuid, description: Workspace UUID relayed from Core (v1.0.9+). }
               project: { type: string }
               role: {}
               subject:

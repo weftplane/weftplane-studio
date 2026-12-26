@@ -616,3 +616,58 @@ func TestRevisionHashWorkspaceScoped(t *testing.T) {
 		t.Fatalf("problem type: %s", typ)
 	}
 }
+
+// The registered router rejects malformed UUID path values with 400 before
+// authorization or handlers reach UUID-typed SQL predicates.
+func TestRegisteredRouterRejectsMalformedUUIDPaths(t *testing.T) {
+	s := newTestStack(t, "viewer")
+	deps := s.h.deps
+	deps.Auth = s.auth
+	mux := http.NewServeMux()
+	if err := Register(mux, deps); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	const bad = "not-a-uuid"
+	const validDraft = "33333333-3333-7333-8333-333333333333"
+	cases := []struct {
+		name, method, path string
+	}{
+		{"create draft workspace", http.MethodPost, "/v1/workspaces/" + bad + "/drafts"},
+		{"list drafts workspace", http.MethodGet, "/v1/workspaces/" + bad + "/drafts"},
+		{"get draft workspace", http.MethodGet, "/v1/workspaces/" + bad + "/drafts/" + validDraft},
+		{"patch draft workspace", http.MethodPatch, "/v1/workspaces/" + bad + "/drafts/" + validDraft},
+		{"delete draft workspace", http.MethodDelete, "/v1/workspaces/" + bad + "/drafts/" + validDraft},
+		{"create revision workspace", http.MethodPost, "/v1/workspaces/" + bad + "/drafts/" + validDraft + "/revisions"},
+		{"list revisions workspace", http.MethodGet, "/v1/workspaces/" + bad + "/drafts/" + validDraft + "/revisions"},
+		{"get revision workspace", http.MethodGet, "/v1/workspaces/" + bad + "/drafts/" + validDraft + "/revisions/1"},
+		{"publish workspace", http.MethodPost, "/v1/workspaces/" + bad + "/drafts/" + validDraft + "/publish"},
+		{"catalog workspace", http.MethodGet, "/v1/workspaces/" + bad + "/catalog"},
+		{"get draft id", http.MethodGet, "/v1/workspaces/" + testWorkspace + "/drafts/" + bad},
+		{"list revisions id", http.MethodGet, "/v1/workspaces/" + testWorkspace + "/drafts/" + bad + "/revisions"},
+		{"publish draft id", http.MethodPost, "/v1/workspaces/" + testWorkspace + "/drafts/" + bad + "/publish"},
+		{"uppercase workspace id", http.MethodGet, "/v1/workspaces/" + strings.ToUpper("abcdef01-2345-6789-abcd-ef0123456789") + "/drafts"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set("Authorization", "Bearer "+s.token(t))
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status: %d %s", rec.Code, rec.Body.String())
+			}
+			if typ := problemType(t, rec); !strings.Contains(typ, "invalid-input") {
+				t.Fatalf("problem type: %s", typ)
+			}
+		})
+	}
+
+	// A well-formed path reaches the authorized handler unchanged.
+	req := httptest.NewRequest(http.MethodGet, "/v1/workspaces/"+testWorkspace+"/drafts", nil)
+	req.Header.Set("Authorization", "Bearer "+s.token(t))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid UUID path: %d %s", rec.Code, rec.Body.String())
+	}
+}

@@ -66,17 +66,63 @@ func Register(mux *http.ServeMux, d Deps) error {
 	const ws = "/v1/workspaces/{workspaceId}"
 	const draft = ws + "/drafts/{draftId}"
 
-	mux.Handle("POST "+ws+"/drafts", d.Auth.Require(authz.CapDraftsWrite, h.createDraft))
-	mux.Handle("GET "+ws+"/drafts", d.Auth.Require(authz.CapDraftsRead, h.listDrafts))
-	mux.Handle("GET "+draft, d.Auth.Require(authz.CapDraftsRead, h.getDraft))
-	mux.Handle("PATCH "+draft, d.Auth.Require(authz.CapDraftsWrite, h.patchDraft))
-	mux.Handle("DELETE "+draft, d.Auth.Require(authz.CapDraftsWrite, h.deleteDraft))
-	mux.Handle("POST "+draft+"/revisions", d.Auth.Require(authz.CapDraftsWrite, h.createRevision))
-	mux.Handle("GET "+draft+"/revisions", d.Auth.Require(authz.CapDraftsRead, h.listRevisions))
-	mux.Handle("GET "+draft+"/revisions/{revision}", d.Auth.Require(authz.CapDraftsRead, h.getRevision))
-	mux.Handle("POST "+draft+"/publish", d.Auth.Require(authz.CapPublish, h.publish))
-	mux.Handle("GET "+ws+"/catalog", d.Auth.Require(authz.CapDraftsRead, h.browseCatalog))
+	mux.Handle("POST "+ws+"/drafts", guardUUIDPaths(d.Auth.Require(authz.CapDraftsWrite, h.createDraft), "workspaceId"))
+	mux.Handle("GET "+ws+"/drafts", guardUUIDPaths(d.Auth.Require(authz.CapDraftsRead, h.listDrafts), "workspaceId"))
+	mux.Handle("GET "+draft, guardUUIDPaths(d.Auth.Require(authz.CapDraftsRead, h.getDraft), "workspaceId", "draftId"))
+	mux.Handle("PATCH "+draft, guardUUIDPaths(d.Auth.Require(authz.CapDraftsWrite, h.patchDraft), "workspaceId", "draftId"))
+	mux.Handle("DELETE "+draft, guardUUIDPaths(d.Auth.Require(authz.CapDraftsWrite, h.deleteDraft), "workspaceId", "draftId"))
+	mux.Handle("POST "+draft+"/revisions", guardUUIDPaths(d.Auth.Require(authz.CapDraftsWrite, h.createRevision), "workspaceId", "draftId"))
+	mux.Handle("GET "+draft+"/revisions", guardUUIDPaths(d.Auth.Require(authz.CapDraftsRead, h.listRevisions), "workspaceId", "draftId"))
+	mux.Handle("GET "+draft+"/revisions/{revision}", guardUUIDPaths(d.Auth.Require(authz.CapDraftsRead, h.getRevision), "workspaceId", "draftId"))
+	mux.Handle("POST "+draft+"/publish", guardUUIDPaths(d.Auth.Require(authz.CapPublish, h.publish), "workspaceId", "draftId"))
+	mux.Handle("GET "+ws+"/catalog", guardUUIDPaths(d.Auth.Require(authz.CapDraftsRead, h.browseCatalog), "workspaceId"))
 	return nil
+}
+
+// guardUUIDPaths rejects malformed UUID path values before authorization
+// or any handler reaches a UUID-typed SQL predicate.
+func guardUUIDPaths(next http.Handler, names ...string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !pathUUIDs(w, r, names...) {
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func pathUUIDs(w http.ResponseWriter, r *http.Request, names ...string) bool {
+	for _, n := range names {
+		if !uuidShape(r.PathValue(n)) {
+			failInput(w, r, n+" must be a UUID")
+			return false
+		}
+	}
+	return true
+}
+
+// uuidShape requires a canonical lowercase UUID (what Core and Studio
+// return); uppercase would cast in SQL yet miss authz's case-sensitive match.
+func uuidShape(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, c := range s {
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !isLowerHex(c) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isLowerHex(c rune) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
 }
 
 type handlers struct {
