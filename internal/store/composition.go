@@ -142,19 +142,19 @@ func (s *Store) GetDraft(ctx context.Context, workspaceID, draftID string) (Draf
 // ListDrafts pages drafts newest-first on the shared (timestamptz, uuid)
 // keyset; cursor is an encoded page token, "" for the first page.
 func (s *Store) ListDrafts(ctx context.Context, workspaceID, cursor string, limit int) ([]DraftRow, string, error) {
-	var after time.Time
-	var afterID string
+	var after *time.Time
+	var afterID *string
 	if cursor != "" {
 		t, id, err := DecodeCursor(cursor)
 		if err != nil {
 			return nil, "", ErrInvalidCursor
 		}
-		after, afterID = t, id
+		after, afterID = &t, &id
 	}
 	rows, err := s.Pool.Query(ctx, `select `+draftColumns+`
 		from studio.drafts d `+draftLateral+`
 		where d.workspace_id = $1 and d.deleted_at is null
-		  and (d.created_at, d.id) < ($2::timestamptz, $3::uuid)
+		  and ($2::timestamptz is null or (d.created_at, d.id) < ($2::timestamptz, $3::uuid))
 		order by d.created_at desc, d.id desc limit $4`,
 		workspaceID, after, afterID, limit+1)
 	if err != nil {

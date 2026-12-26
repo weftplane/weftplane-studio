@@ -117,9 +117,10 @@ func (i *Introspector) Role(ctx context.Context, token, workspaceID string) (str
 }
 
 type whoamiBinding struct {
-	Scope     string          `json:"scope"`
-	Workspace *string         `json:"workspace"`
-	Role      json.RawMessage `json:"role"`
+	Scope       string          `json:"scope"`
+	Workspace   *string         `json:"workspace"`
+	WorkspaceID *string         `json:"workspaceId"`
+	Role        json.RawMessage `json:"role"`
 }
 
 type whoamiDoc struct {
@@ -163,7 +164,7 @@ func (i *Introspector) resolve(ctx context.Context, token, workspaceID string) (
 			continue
 		}
 		switch {
-		case b.Scope == "workspace" && b.Workspace != nil && *b.Workspace == workspaceID:
+		case b.Scope == "workspace" && bindingMatchesWorkspace(b, workspaceID):
 			if role == "" {
 				role = bindingRole(name, custom)
 			}
@@ -177,6 +178,17 @@ func (i *Introspector) resolve(ctx context.Context, token, workspaceID string) (
 		role = platformRole
 	}
 	return role, nil
+}
+
+// bindingMatchesWorkspace matches on the workspace UUID when Core supplies
+// workspaceId; display-name matching is only for legacy bindings that carry
+// no UUID. Mixing the two would let a workspace named like another's UUID
+// match the wrong binding.
+func bindingMatchesWorkspace(b whoamiBinding, workspaceID string) bool {
+	if b.WorkspaceID != nil {
+		return *b.WorkspaceID == workspaceID
+	}
+	return b.Workspace != nil && *b.Workspace == workspaceID
 }
 
 // roleName extracts a built-in role name; custom returns custom=true.

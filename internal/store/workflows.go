@@ -104,17 +104,18 @@ func (s *Store) CreateWorkflow(ctx context.Context, p CreateWorkflowParams) (Wor
 // ListWorkflows pages a workspace's workflow drafts newest-first on the
 // shared keyset cursor; next is empty on the last page.
 func (s *Store) ListWorkflows(ctx context.Context, workspaceID, cursor string, limit int) ([]WorkflowRow, string, error) {
-	var after time.Time
-	var afterID string
+	var after *time.Time
+	var afterID *string
 	if cursor != "" {
 		t, id, err := DecodeCursor(cursor)
 		if err != nil {
 			return nil, "", ErrInvalidCursor
 		}
-		after, afterID = t, id
+		after, afterID = &t, &id
 	}
 	rows, err := s.Pool.Query(ctx, `select `+workflowColumns+` from studio.workflows
-		where workspace_id = $1 and (created_at, id) < ($2::timestamptz, $3::uuid)
+		where workspace_id = $1
+		  and ($2::timestamptz is null or (created_at, id) < ($2::timestamptz, $3::uuid))
 		order by created_at desc, id desc limit $4`,
 		workspaceID, after, afterID, limit+1)
 	if err != nil {

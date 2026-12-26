@@ -48,7 +48,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const loadWhoami = useCallback(async (): Promise<boolean> => {
     try {
-      const doc = await api<Whoami>("/whoami", { noAuthRetry: true });
+      const doc = await api<Whoami>("/v1/whoami", { noAuthRetry: true });
       setWhoami(doc);
       return true;
     } catch {

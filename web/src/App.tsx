@@ -30,8 +30,8 @@ function Shell({ children }: { children: React.ReactNode }) {
         >
           {workspace.workspaces.length === 0 ? <option value="">no workspaces visible</option> : null}
           {workspace.workspaces.map((w) => (
-            <option key={w} value={w}>
-              {w}
+            <option key={w.id} value={w.id}>
+              {w.name}
             </option>
           ))}
         </select>

@@ -6,13 +6,12 @@ TLS REST API on **9447** (OpenAPI at `/openapi.json`) and the
 unauthenticated ops surface on **8082** (`/healthz`, `/readyz`,
 `/metrics`).
 
-Chart **1.0.1** is published to GHCR
-(`oci://ghcr.io/weftplane/weftplane-studio --version 1.0.1`). The release
-workflow packages it with `appVersion: 1.0.1`, so the published chart defaults
-to image `ghcr.io/weftplane/weftplane-studio:v1.0.1`. The source chart keeps
-`appVersion: 1.0.0`, so installing from a checkout (or the copy vendored by
-umbrella chart v1.2.3, disabled by default) defaults to
-`ghcr.io/weftplane/weftplane-studio:v1.0.0`.
+Chart **1.0.2** is published to GHCR
+(`oci://ghcr.io/weftplane/weftplane-studio --version 1.0.2`). The release
+workflow packages it with `appVersion: 1.0.2`, matching the source chart's
+`appVersion: 1.0.2`, so both the published chart and an install from a checkout
+default to image `ghcr.io/weftplane/weftplane-studio:v1.0.2`. Umbrella chart
+v1.2.4 vendors chart 1.0.2 (disabled by default).
 
 ## Prerequisites
 
@@ -45,11 +44,15 @@ umbrella chart v1.2.3, disabled by default) defaults to
      `STUDIO_GATEWAY_URL` is set.
    - `tls.existingSecret` — keys `tls.crt`/`tls.key` for the API port.
 
-3. **Core.** `core.url` and `core.servicePrincipal.existingSecret` are
-   REQUIRED in-cluster: the process fails fast without them (authn has no
-   JWKS source; policy/catalog have no credential). Dev posture (no
-   `KUBERNETES_SERVICE_HOST`) logs loudly and fails closed per request
-   instead.
+3. **Core v1.0.9 or newer.** `core.url` and
+   `core.servicePrincipal.existingSecret` are REQUIRED in-cluster: the
+   process fails fast without them (authn has no JWKS source; policy/catalog
+   have no credential). Core v1.0.9+ is also required for workspace
+   selection: its `/v1/whoami` bindings carry `workspaceId` (the workspace
+   UUID), which the v1.0.2 SPA uses for `/v1/workspaces/{workspaceId}`
+   routes; older Core bindings lack the UUID and those routes reject
+   non-UUID path values with 400. Dev posture (no `KUBERNETES_SERVICE_HOST`)
+   logs loudly and fails closed per request instead.
 
 4. **Executor** (`executor.enabled`, default `false`). Enabling requires
    `core.url`, `core.servicePrincipal.existingSecret`, `gateway.url` (and
