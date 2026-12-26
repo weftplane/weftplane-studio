@@ -47,3 +47,5 @@ chart/appVersion train; dates are UTC.
   malformed UUID composition path parameters.
 - CI runs the Go suite against a Postgres service (exercising the live store
   tests) and runs the web test and build jobs.
+- Go toolchain/go directive bumped to **1.27.5** and the builder image
+  refreshed to the 1.27.5 Alpine digest, clearing the stdlib OSV findings.
