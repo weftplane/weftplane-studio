@@ -1,0 +1,17 @@
+{
+  "workspace": "ws-1",
+  "kind": "subAgent",
+  "registry_type": "agent",
+  "page": {
+    "results": [
+      {
+        "id": "c-legacy-runner",
+        "type": "agent",
+        "name": "legacy-runner",
+        "workspaceId": "ws-1"
+      }
+    ],
+    "facets": {"type": {"agent": 1}},
+    "nextCursor": "cursor-2"
+  }
+}

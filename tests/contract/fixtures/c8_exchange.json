@@ -1,0 +1,20 @@
+{
+  "request": {
+    "audiences": ["wp:sbx:run-1", "wp:studio:ws-1"],
+    "origin": null
+  },
+  "response": {
+    "token": "lease-run-1",
+    "expiresAt": "2099-01-01T00:00:00Z",
+    "audiences": ["wp:sbx:run-1", "wp:studio:ws-1"]
+  },
+  "judge_request": {
+    "audiences": ["wp:studio:ws-1"],
+    "origin": {"runId": "run-1", "graderId": "llm-judge"}
+  },
+  "judge_response": {
+    "token": "lease-judge-1",
+    "expiresAt": "2099-01-01T00:00:00Z",
+    "audiences": ["wp:studio:ws-1"]
+  }
+}

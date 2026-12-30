@@ -11,7 +11,6 @@
 {{- define "weftplane-studio.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{ include "weftplane-studio.selectorLabels" . }}
-weftplane.io/studio: "true"
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}

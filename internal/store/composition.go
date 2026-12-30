@@ -33,19 +33,20 @@ var (
 
 // DraftRow is a draft joined with its current revision pointer.
 type DraftRow struct {
-	ID               string
-	WorkspaceID      string
-	ProjectID        *string
-	Name             string
-	Status           string
-	PublishedDigest  *string
-	PublishingDigest *string
-	EvalSetRefs      json.RawMessage
-	CreatedBy        string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-	Revision         int
-	RevisionHash     string
+	ID                    string
+	WorkspaceID           string
+	ProjectID             *string
+	Name                  string
+	Status                string
+	PublishedDigest       *string
+	PublishedRevisionHash *string
+	PublishingDigest      *string
+	EvalSetRefs           json.RawMessage
+	CreatedBy             string
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+	Revision              int
+	RevisionHash          string
 }
 
 // RevisionRow is one immutable revision.
@@ -107,7 +108,7 @@ func (s *Store) CreateDraft(ctx context.Context, p CreateDraftParams) (DraftRow,
 }
 
 const draftColumns = `d.id, d.workspace_id, d.project_id, d.name, d.status,
-	d.published_digest, d.publishing_digest, d.eval_set_refs, d.created_by,
+	d.published_digest, d.published_revision_hash, d.publishing_digest, d.eval_set_refs, d.created_by,
 	d.created_at, d.updated_at, r.revision, r.revision_hash`
 
 const draftLateral = `left join lateral (
@@ -119,7 +120,7 @@ func scanDraft(row pgx.Row) (DraftRow, error) {
 	var d DraftRow
 	var evalSet []byte
 	err := row.Scan(&d.ID, &d.WorkspaceID, &d.ProjectID, &d.Name, &d.Status,
-		&d.PublishedDigest, &d.PublishingDigest, &evalSet, &d.CreatedBy,
+		&d.PublishedDigest, &d.PublishedRevisionHash, &d.PublishingDigest, &evalSet, &d.CreatedBy,
 		&d.CreatedAt, &d.UpdatedAt, &d.Revision, &d.RevisionHash)
 	if err != nil {
 		return DraftRow{}, err
@@ -377,12 +378,13 @@ func scanRevision(row pgx.Row) (RevisionRow, error) {
 // verdict strings are "clear" (commit) and "pending" (mark in-flight);
 // a failed verdict never reaches the store — it mutates nothing.
 type PublishParams struct {
-	WorkspaceID  string
-	DraftID      string
-	RevisionHash string
-	Revision     int
-	Verdict      string
-	At           time.Time
+	WorkspaceID   string
+	DraftID       string
+	RevisionHash  string
+	Revision      int
+	Verdict       string
+	ReleaseDigest string
+	At            time.Time
 }
 
 // ApplyPublish transitions the draft per the verdict inside a row lock.
@@ -398,9 +400,9 @@ func (s *Store) ApplyPublish(ctx context.Context, p PublishParams) (DraftRow, er
 	defer tx.Rollback(ctx) //nolint:errcheck // committed below or intentionally discarded
 
 	var d DraftRow
-	err = tx.QueryRow(ctx, `select id, workspace_id, status, published_digest, publishing_digest
+	err = tx.QueryRow(ctx, `select id, workspace_id, status, published_digest, published_revision_hash, publishing_digest
 		from studio.drafts where id = $1 and workspace_id = $2 and deleted_at is null for update`,
-		p.DraftID, p.WorkspaceID).Scan(&d.ID, &d.WorkspaceID, &d.Status, &d.PublishedDigest, &d.PublishingDigest)
+		p.DraftID, p.WorkspaceID).Scan(&d.ID, &d.WorkspaceID, &d.Status, &d.PublishedDigest, &d.PublishedRevisionHash, &d.PublishingDigest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DraftRow{}, ErrDraftNotFound
 	}
@@ -408,7 +410,11 @@ func (s *Store) ApplyPublish(ctx context.Context, p PublishParams) (DraftRow, er
 		return DraftRow{}, err
 	}
 	if d.Status == "published" {
-		if d.PublishedDigest != nil && *d.PublishedDigest == p.RevisionHash {
+		committedHash := d.PublishedRevisionHash
+		if committedHash == nil {
+			committedHash = d.PublishedDigest
+		}
+		if committedHash != nil && *committedHash == p.RevisionHash {
 			d.Revision, d.RevisionHash = p.Revision, p.RevisionHash
 			return d, tx.Commit(ctx)
 		}
@@ -426,10 +432,15 @@ func (s *Store) ApplyPublish(ctx context.Context, p PublishParams) (DraftRow, er
 			return DraftRow{}, err
 		}
 	} else {
+		release := p.ReleaseDigest
+		if release == "" {
+			release = p.RevisionHash
+		}
 		if _, err := tx.Exec(ctx, `update studio.drafts
-			set status = 'published', published_digest = $3, publishing_digest = null, updated_at = $4
+			set status = 'published', published_digest = $3, published_revision_hash = $4,
+			    publishing_digest = null, updated_at = $5
 			where id = $1 and workspace_id = $2`,
-			p.DraftID, p.WorkspaceID, p.RevisionHash, p.At,
+			p.DraftID, p.WorkspaceID, release, p.RevisionHash, p.At,
 		); err != nil {
 			return DraftRow{}, err
 		}
@@ -443,8 +454,12 @@ func (s *Store) ApplyPublish(ctx context.Context, p PublishParams) (DraftRow, er
 		d.PublishingDigest = &inFlight
 	} else {
 		d.Status = "published"
+		release := p.ReleaseDigest
+		if release == "" {
+			release = p.RevisionHash
+		}
 		committed := p.RevisionHash
-		d.PublishedDigest, d.PublishingDigest = &committed, nil
+		d.PublishedDigest, d.PublishedRevisionHash, d.PublishingDigest = &release, &committed, nil
 	}
 	d.Revision, d.RevisionHash = p.Revision, p.RevisionHash
 	return d, nil

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -192,18 +193,24 @@ func bindingMatchesWorkspace(b whoamiBinding, workspaceID string) bool {
 }
 
 // roleName extracts a built-in role name; custom returns custom=true.
+// Core emits role as an object ({name} or {customRoleId}); a bare string
+// is accepted for legacy whoami shapes.
 func roleName(raw json.RawMessage) (name string, custom bool) {
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
-		return s, false
+		return strings.TrimSpace(s), false
 	}
 	var ref struct {
 		CustomRoleID string `json:"customRoleId"`
+		Name         string `json:"name"`
 	}
-	if err := json.Unmarshal(raw, &ref); err == nil && ref.CustomRoleID != "" {
+	if err := json.Unmarshal(raw, &ref); err != nil {
+		return "", false
+	}
+	if strings.TrimSpace(ref.CustomRoleID) != "" {
 		return "viewer", true
 	}
-	return "", false
+	return strings.TrimSpace(ref.Name), false
 }
 
 func bindingRole(name string, custom bool) string {

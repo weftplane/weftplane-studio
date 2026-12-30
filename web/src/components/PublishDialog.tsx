@@ -28,7 +28,13 @@ export function PublishDialog({ draft, onClose, onPublished }: { draft: Draft; o
         // draft for the outcome rather than guessing it here.
         const doc = await getDraft(selected, draft.id);
         if (doc.published_digest) {
-          setDisplay({ outcome: "published", pending: false, failed: false, revision: doc.revision });
+          setDisplay({
+            outcome: "published",
+            pending: false,
+            failed: false,
+            revision: doc.revision,
+            detail: `release digest ${doc.published_digest}`,
+          });
           onPublished();
           return;
         }

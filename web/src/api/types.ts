@@ -154,11 +154,12 @@ export interface SessionTokens {
   expiresAt: string;
 }
 
-// 201 publish body: committed synchronously; the release digest lands on
-// the draft (published_digest), never in this response.
+// 201 publish body: committed synchronously through Core; the release
+// digest is written onto the draft (published_digest).
 export interface PublishOutcome {
   outcome: "published";
   revision: number;
+  releaseDigest?: Digest;
 }
 
 // 202 publish body: a referral's gate policy check is still pending; poll
@@ -186,4 +187,134 @@ export interface ProblemBody {
   piece?: ProblemPiece;
   // Type-specific payload (field-level entries for studio-manifest-invalid).
   details?: unknown;
+}
+
+export interface GraderConfig {
+  id: string;
+  config?: Record<string, unknown>;
+}
+
+export interface CaseInput {
+  role: string;
+  content: string;
+}
+
+export interface Assertion {
+  graderId: string;
+  config?: Record<string, unknown>;
+}
+
+export interface EvalCase {
+  caseId: string;
+  dataClass: "public" | "internal" | "sensitive";
+  inputs: CaseInput[];
+  context?: { mcpFixtures?: string[]; notes?: string };
+  expected?: { referenceAnswer?: string; assertions?: Assertion[] };
+  tags?: string[];
+}
+
+export interface EvalSetInput {
+  name: string;
+  graders?: GraderConfig[];
+  cases: EvalCase[];
+  metadata?: { createdBy?: string; redactionRuleset?: number };
+}
+
+export interface EvalSet {
+  id: string;
+  workspace_id: string;
+  name: string;
+  latest_version: number;
+  status: string;
+  graders?: GraderConfig[];
+  created_by?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EvalSetVersion {
+  setId: string;
+  version: number;
+  status: string;
+  graders?: GraderConfig[];
+  cases: EvalCase[];
+  metadata?: { createdBy?: string; redactionRuleset?: number };
+  published_at: string | null;
+}
+
+export interface WorkflowDraft {
+  id: string;
+  workspace_id: string;
+  name: string;
+  revision: number;
+  revisionHash: Digest;
+  spec: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ValidationEntry {
+  code?: string;
+  pointer?: string;
+  message?: string;
+}
+
+export interface RunManifest {
+  candidate?: { kind?: string; ref?: string };
+  baseline?: { kind?: string; ref?: string };
+  evalSet?: { id: string; version: number };
+  [key: string]: unknown;
+}
+
+export interface SandboxCondition {
+  type: string;
+  status: string;
+  reason?: string;
+}
+
+export interface Run {
+  id: string;
+  workspace_id: string;
+  manifest: RunManifest;
+  candidate_ref: string;
+  baseline_ref?: string | null;
+  status: string;
+  failure_modifier: string;
+  incomplete: boolean;
+  sandbox_ref?: string;
+  sandbox_conditions: SandboxCondition[];
+  applied_budget?: unknown;
+  score?: { passRate: number; perGrader: Record<string, number> };
+  created_by?: string;
+  created_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+}
+
+export interface RunResult {
+  caseId: string;
+  graderId: string;
+  attempt?: number;
+  score: number;
+  passed: boolean;
+  reason?: string;
+  latencyMs?: number;
+  tokenUsage?: unknown;
+  costMicros?: number;
+  recordedAt: string;
+}
+
+export interface TranscriptEntry {
+  seq: number;
+  role: string;
+  bodyRedacted: string;
+  charCount: number;
+  truncated: boolean;
+}
+
+export interface Transcript {
+  runId: string;
+  caseId: string;
+  redactionRuleset: number;
+  entries: TranscriptEntry[];
 }

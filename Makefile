@@ -40,6 +40,25 @@ chart-template: ## Render the chart as a smoke test (dev + strict postures + ass
 	  { echo "FAIL: studio SA must carry no RBAC rules"; exit 1; } || true
 	@helm template studio $(CHART) --set database.existingSecret=studio-db | grep -q 'weftplane.io/studio: "true"' || \
 	  { echo "FAIL: weftplane.io/studio pod label missing"; exit 1; }
+	@helm template studio $(CHART) --namespace studio --set database.existingSecret=studio-db \
+	  --set 'networkPolicy.platformNamespaces[0]=weftplane-system' \
+	  | grep -q 'kubernetes.io/metadata.name: "weftplane-system"' || \
+	  { echo "FAIL: platformNamespaces namespaceSelector missing"; exit 1; }
+	@helm template studio $(CHART) --namespace studio --set database.existingSecret=studio-db \
+	  --set 'networkPolicy.platformNamespaces[0]=weftplane-system' \
+	  | grep -q 'kubernetes.io/metadata.name: "studio"' || \
+	  { echo "FAIL: release namespace missing from platform egress peers"; exit 1; }
+	@rendered="$$(helm template studio $(CHART) --namespace studio --set database.existingSecret=studio-db \
+	  --set 'networkPolicy.platformNamespaces[0]=platform-a' \
+	  --set 'networkPolicy.platformNamespaces[1]=weftplane-system' \
+	  --set 'networkPolicy.platformNamespaces[2]=platform-b' \
+	  --set 'networkPolicy.platformNamespaces[3]=platform-a')" && \
+	  count="$$(printf '%s\n' "$$rendered" | grep -c 'kubernetes.io/metadata.name: "platform-a"')" && \
+	  [ "$$count" -eq 3 ] || \
+	  { echo "FAIL: duplicate platformNamespaces must render one peer per namespace (platform-a x$$count)"; exit 1; }
+	@rendered="$$(helm template studio $(CHART) --set database.existingSecret=studio-db)" && \
+	  printf '%s\n' "$$rendered" | grep -A6 'weftplane.io/sandbox: "true"' | grep -q 'port: 8080' || \
+	  { echo "FAIL: sandbox namespace egress peer on TCP 8080 missing"; exit 1; }
 	@echo "chart template OK"
 
 run: ## Run studio-api locally (dev posture; requires STUDIO_DATABASE_URL).

@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { setAccessToken } from "../api/client.js";
 import type { Digest } from "../api/types.js";
-import { getDraft, getRevision, getWhoami, listCatalog, listRevisions, publishDraft, saveRevision } from "../api/studio.js";
+import { getDraft, getRevision, getWhoami, listCatalog, listRevisions, publishDraft, saveRevision, listEvalSets, createEvalSet, publishEvalSetVersion, validateWorkflowText, createWorkflowText, listRuns, submitRun, cancelRun, listRunResults } from "../api/studio.js";
 import {
   DEMO_DRAFT_ID,
   DIGEST_LEGACY_RUNNER,
@@ -82,7 +82,7 @@ describe("mock demo path", () => {
     expect(poll.published_digest ?? null).toBeNull();
     // The idempotent replay resolves the check and commits the publish.
     const second = await publishDraft(WORKSPACE_ID, DEMO_DRAFT_ID, revision7.revisionHash, "key-pending");
-    expect(second).toEqual({ outcome: "published", revision: 8 });
+    expect(second).toEqual({ outcome: "published", revision: 8, releaseDigest: RELEASE_DIGEST });
     const committed = await getDraft(WORKSPACE_ID, DEMO_DRAFT_ID);
     expect(committed.published_digest).toBe(RELEASE_DIGEST);
   });
@@ -102,7 +102,7 @@ describe("mock demo path", () => {
     clear.base = { ...clear.base, skills: [], subAgents: [] };
     const rev = await saveRevision(WORKSPACE_ID, DEMO_DRAFT_ID, { name: clear.name, base: clear.base, values: clear.values });
     const res = await publishDraft(WORKSPACE_ID, DEMO_DRAFT_ID, rev.revisionHash, "key-pass");
-    expect(res).toEqual({ outcome: "published", revision: rev.revision });
+    expect(res).toEqual({ outcome: "published", revision: rev.revision, releaseDigest: RELEASE_DIGEST });
     const doc = await getDraft(WORKSPACE_ID, DEMO_DRAFT_ID);
     expect(doc.published_digest).toMatch(/^sha256:[a-f0-9]{64}$/);
   });
@@ -114,6 +114,53 @@ describe("mock demo path", () => {
     expect(history.items[0].base.instructions.inline).toBeTruthy();
     const first = await getRevision(WORKSPACE_ID, DEMO_DRAFT_ID, 6);
     expect(first.revisionHash).toBe(REVISION_HASH_6);
+  });
+
+  it("lists eval sets, creates one, and publishes a new frozen version", async () => {
+    const before = await listEvalSets(WORKSPACE_ID);
+    expect(before.items.some((s) => s.id === "33333333-3333-7333-8333-333333333333")).toBe(true);
+    const created = await createEvalSet(WORKSPACE_ID, {
+      name: "new-set",
+      graders: [{ id: "exact-match" }],
+      cases: [{ caseId: "c1", dataClass: "internal", inputs: [{ role: "user", content: "hi" }] }],
+    });
+    expect(created.version).toBe(1);
+    expect(created.status).toBe("draft");
+    const published = await publishEvalSetVersion(WORKSPACE_ID, created.setId, {
+      name: "new-set",
+      graders: [{ id: "exact-match" }],
+      cases: [{ caseId: "c1", dataClass: "internal", inputs: [{ role: "user", content: "hi" }] }],
+    });
+    expect(published.version).toBe(2);
+    expect(published.status).toBe("published");
+  });
+
+  it("validates and revisions YAML workflow drafts", async () => {
+    const yaml = "name: demo\nspec:\n  steps: []\n";
+    expect(await validateWorkflowText(WORKSPACE_ID, yaml, "application/yaml")).toEqual({ valid: true });
+    const first = await createWorkflowText(WORKSPACE_ID, yaml, "application/yaml");
+    expect(first.revision).toBe(1);
+    const changed = await createWorkflowText(WORKSPACE_ID, "name: demo\nspec:\n  maxDuration: 5m\n", "application/yaml");
+    expect(changed.revision).toBe(2);
+    await expect(validateWorkflowText(WORKSPACE_ID, "just: a scalar", "application/yaml")).rejects.toMatchObject({
+      status: 422,
+    });
+  });
+
+  it("lists, submits, cancels, and pages run results", async () => {
+    const listed = await listRuns(WORKSPACE_ID);
+    expect(listed.items.some((r) => r.id === "44444444-4444-7444-8444-444444444444")).toBe(true);
+    const results = await listRunResults(WORKSPACE_ID, "44444444-4444-7444-8444-444444444444");
+    expect(results.items[0].passed).toBe(true);
+    const accepted = await submitRun(WORKSPACE_ID, {
+      candidate: { draftRevision: REVISION_HASH_6 },
+      evalSet: { id: "33333333-3333-7333-8333-333333333333", version: 1 },
+      graders: ["exact-match"],
+      ackSensitiveCases: false,
+    });
+    expect(accepted.status).toBe("queued");
+    const cancelled = await cancelRun(WORKSPACE_ID, accepted.runId);
+    expect(cancelled.status).toBe("cancelled");
   });
 
   it("rejects unauthenticated calls", async () => {

@@ -53,7 +53,7 @@ type Deps struct {
 
 // Register mounts the run routes on mux. Capabilities follow the
 // contract's route table (runs:read / runs:write / transcripts:read —
-// the transcript surface is author-gated).
+// the transcript surface is gated by transcripts:read).
 func Register(mux *http.ServeMux, d Deps) error {
 	if d.Backend == nil {
 		return errors.New("runs: Backend is required")

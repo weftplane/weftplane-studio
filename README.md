@@ -1,12 +1,25 @@
 # weftplane-studio
 
+[![release](https://github.com/weftplane/weftplane-studio/actions/workflows/release.yml/badge.svg)](https://github.com/weftplane/weftplane-studio/actions/workflows/release.yml)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![go](https://img.shields.io/badge/go-1.27.5-00ADD8.svg)](go.mod)
+[![release artifacts](https://img.shields.io/badge/GHCR-v1.0.3-informational)](https://github.com/weftplane/weftplane-studio/pkgs/container/weftplane-studio)
+
+**Hero:** Studio turns digest-pinned catalog pieces into reproducible candidate
+agents, lets authors prove them against eval sets in isolated Core-mediated
+sandboxes, and hands the result to the platform's publish path through Core —
+no provider keys, no Kubernetes credentials, no policy bypass.
+
 Agent composition and evaluation for [Weftplane](https://github.com/weftplane/weftplane):
 assemble draft agent definitions from digest-pinned catalog pieces, author
 eval sets and graders, drive graded evaluation in a Core-mediated `SandboxRun`
 (see the executor wiring note below), and author/validate `AgentWorkflow`
 documents.
 
-**Status:** Alpha.
+**Status:** Alpha API surface; release artifacts are published as production
+releases (`v1.0.3`). See [CHANGELOG.md](CHANGELOG.md), the alpha
+[API reference](docs/api-reference.md), [deprecation policy](docs/deprecation.md),
+and [air-gapped install notes](docs/air-gap.md).
 
 Studio is an optional management-plane add-on (D-studio-01): it sits on no
 deploy/inference critical path, so its failure degrades authoring only. It is
@@ -18,9 +31,35 @@ written through Core, then reconciled by the Operator.
 
 - **Composition** (`internal/composition`): drafts from digest-pinned catalog
   referrals; every save forks an immutable, content-addressed revision; catalog
-  browsing relays Core's `/v1/artifacts` proxy. Publish re-validates pins and
-  runs a per-piece policy pre-check through Core's `/v1/resolve` proxy (Gate
-  rules apply; no Studio bypass).
+  browsing relays Core's `/v1/artifacts` proxy. Publish accepts
+  `{revisionHash}` plus optional Semantic Versioning 2.0.0 `version` (no
+  leading `v`; default `0.1.<revision>`), validates the revision envelope's
+  C3 artifact name (`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`, length 3–63;
+  invalid names are `409 studio-not-publishable` naming the name), and
+  compiles the stored revision into an inline C3 agent artifact (strict
+  descriptor plus the instructions layer; prompt refs resolved through Core's
+  prompt-artifact lookup). Studio hands that artifact to Core's publish
+  orchestrator (`POST /v1/workspaces/{ws}/publishes` with
+  `{type: "agent", artifact: {name, version, descriptor, layers}, labels}`;
+  no `stagingRef`) with an `Idempotency-Key` that includes the effective
+  version. Core mediates Registry staging, the Gate pre-check, and commit;
+  Studio performs no Registry writes or Gate calls itself. Core `201`/`2xx`
+  returns `releaseDigest` (falling back to `digest`) and may report
+  `policyPending: true` with `policyState: "pending"` — a committed release
+  whose pre-check is still pending; Studio treats it as published, exposes
+  `"policyPending": true` in its `201` outcome, and writes the release digest
+  to the draft. Core `202` is handled as a defensive pending `202 {status:
+  "pending"}` that parks the draft in `publishing`. Core `422 policy-denied`
+  (with `ruleIds`), `422 validation-failed`, and `409 conflict` map to Studio
+  `409 studio-not-publishable`; `401`/`403` map to `403 studio-forbidden`;
+  `503 policy-precheck-unavailable` maps to retryable `503
+  policy-precheck-unavailable`, and other `503`/transport failures (or an
+  absent route) map to `503 studio-publish-unavailable`. Invalid `version` is
+  `422 invalid-input`; unresolvable/invalid prompt refs are `409
+  studio-not-publishable` naming the piece, while an unwired or unavailable
+  prompt resolver is `503 studio-publish-unavailable`. (If no Core publisher
+  is wired in a dev posture, Studio falls back to a per-piece policy check
+  through Core's `/v1/resolve` proxy and records no release digest.)
 - **Eval sets** (`internal/evalsets`): versioned case sets with immutable
   published versions and built-in graders — `exact-match`, `contains`,
   `regex`, `schema-json`, `numeric-tolerance`, `tool-sequence`, and
@@ -31,30 +70,47 @@ written through Core, then reconciled by the Operator.
   transcripts (16 KiB per-message cap), and a crash-resumable single-run
   lifecycle driver (`queued → provisioning → running → finalizing →
   succeeded|failed|expired|cancelled`, with `budget-exhausted` as a failure
-  modifier). Sandbox composition emits a `SandboxRun` with an inline,
-  hash-verified definition (≤256 KiB), TTL cap (8 h), egress profiles
-  `gateway` / `gateway+lens`, and applied budget caps.
+  modifier). `expired` is set when the sandbox is gone or reports
+  `TeardownComplete` while the run is live (TTL expiry). Evaluation runs in
+  the candidate's in-sandbox endpoint via JSON-RPC `eval/invoke`; the
+  candidate's resolved definition determines its model, and the Operator-side
+  `eval/invoke` adapter is implemented in the Operator tree (release
+  pending). Sandbox composition emits a `SandboxRun`
+  (`agents.weftplane.io/v1alpha1`) with an inline, hash-verified definition
+  (≤256 KiB), the C9 `weftplane.release.digest` annotation (candidate revision
+  hash or released digest), TTL cap (8 h), egress profiles `gateway` /
+  `gateway+lens`, and applied budget caps. Core accepts
+  `weftplane.release.digest` in its strict SandboxRun annotation allowlist
+  with `^sha256:[a-f0-9]{64}$` validation, and the Operator materializes it
+  as the pod annotation and `WP_RELEASE_DIGEST` env.
 - **Workflows** (`internal/workflows`): `AgentWorkflow` authoring and
-  write-time validation only — no execution/controller in alpha.
+  write-time validation of JSON or YAML — no execution/controller in alpha.
 - **Authz** (`internal/authz`): Core-issued JWT validation via Core JWKS,
-  introspected role re-check, and a configurable role→capability table
+  introspected role re-check, a configurable role→capability table
   (`STUDIO_ROLE_CAPABILITIES`; alpha default `viewer` read, `author`/
-  `deployer` read+write, `publisher`/`admin` add publish).
-- **UI** (`web/`): React + Vite SPA served by `studio-api` — catalog browser,
-  draft composer, revision history, and login (eval-set, run, and workflow UI
-  is not built yet; their backend APIs exist).
+  `deployer` read+write, `publisher`/`admin` add publish), and per-principal
+  edge rate limits (run starts 10/min, writes 60/min, reads 300/min;
+  fixed-window and per-replica in-memory; RFC 9457 `429` with `Retry-After`).
+- **UI** (`web/`): React + Vite SPA served by `studio-api` — login, catalog
+  browser, draft composer, revision history/publish dialog, eval-set editor,
+  run list/inspect/cancel with results and transcripts, and a workflow YAML
+  editor with server-side validation (no workflow run button).
+- **Retention:** run results and redacted transcripts are purged by an hourly
+  background sweep after `STUDIO_RETENTION_DAYS` (default 90, max 365).
 
 Executor wiring: `STUDIO_EXECUTOR_ENABLED` defaults off. The executor uses
-the real `CoreSandbox` and `GatewayEval` adapters: `CoreSandbox` calls Core
+the real `CoreSandbox` and `SandboxEval` adapters: `CoreSandbox` calls Core
 `POST /v1/sandboxes`, `GET /v1/sandboxes/{name}`, and
 `POST /v1/sandboxes/{name}/teardown` (a non-problem 404 surfaces as
 `ErrSandboxRouteAbsent`, so enabled runs back off and hold in `provisioning`
-until the provision deadline); `GatewayEval` drives eval sessions through
-the Gateway run lease and `/v1/infer`. `executor.New` requires Gateway,
-Core, and Eval collaborators, and boot fails fast when the executor is
-enabled without `STUDIO_CORE_URL` + `STUDIO_SERVICE_PRINCIPAL`,
-`STUDIO_GATEWAY_URL`, or `STUDIO_EVAL_MODEL`. The chart template refuses to
-render when `executor.enabled` is set with `replicaCount != 1`
+until the provision deadline); `SandboxEval` sends JSON-RPC 2.0
+`eval/invoke` requests to the candidate's in-sandbox eval endpoint at
+`http://sbx-<runId>.wp-sbx-<runId>.svc` (no `STUDIO_EVAL_MODEL` setting
+exists; the candidate definition supplies its model). `executor.New`
+requires Gateway, Core, and Eval collaborators, and boot fails fast when the
+executor is enabled without `STUDIO_CORE_URL` +
+`STUDIO_SERVICE_PRINCIPAL` or `STUDIO_GATEWAY_URL`. The chart template
+refuses to render when `executor.enabled` is set with `replicaCount != 1`
 (single-writer loop).
 
 ## Components and ports
@@ -75,23 +131,25 @@ render when `executor.enabled` is set with `replicaCount != 1`
   token is mounted only when `gateway.url` is set), default-deny
   NetworkPolicy, and `weftplane.io/studio: "true"` pod labels.
 
-Tag `v1.0.2` contains chart **1.0.2** with `appVersion: 1.0.2`; because the
+Tag `v1.0.3` contains chart **1.0.3** with `appVersion: 1.0.3`; because the
 image tag defaults to `v` + appVersion, both the checked-in chart and the chart
-published to GHCR default to `ghcr.io/weftplane/weftplane-studio:v1.0.2`.
+published to GHCR default to `ghcr.io/weftplane/weftplane-studio:v1.0.3`.
 Umbrella v1.2.4 vendors chart 1.0.2 (disabled by default).
 
-v1.0.2 fixes the SPA's `/v1/whoami` path and workspace-UUID selection,
-normalizes the Registry catalog response shape, resolves UUID workspace bindings
-server-side, validates canonical lowercase workspace/draft UUID path
-parameters before database access, fixes first-page keyset pagination for
-drafts and workflows, and serializes migrations across replicas with a Postgres
-advisory lock. It requires **Core v1.0.9+** (`workspaceId` in whoami bindings)
-for the workspace-UUID flow. See [CHANGELOG.md](CHANGELOG.md).
+v1.0.3 aligns inline artifact publish with Core's C3 publish contract (prompt
+refs, descriptor layers/references, `policyPending`), carries
+`weftplane.release.digest` on `SandboxRun` annotations, fixes `/v1/whoami` role
+object parsing (`{name}` built-in roles, `{customRoleId}` custom roles →
+`viewer`), adds cross-namespace `networkPolicy.platformNamespaces` egress peers,
+aligns sandbox ingress selectors, and grants the runtime `studio` role access
+to the workflow tables via migration 0012. It requires **Core v1.0.9+**
+(`workspaceId` in whoami bindings) for the workspace-UUID flow. See
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Deploying
 
 Install from GHCR with
-`helm install weftplane-studio oci://ghcr.io/weftplane/weftplane-studio --version 1.0.2`,
+`helm install weftplane-studio oci://ghcr.io/weftplane/weftplane-studio --version 1.0.3`,
 or from `chart/weftplane-studio`. See
 [chart/weftplane-studio/README.md](chart/weftplane-studio/README.md) for
 prerequisites (database schema/role, TLS/DB/service-principal Secrets,
@@ -108,10 +166,38 @@ executor prerequisites). Commonly set environment variables (defaults from
 | `STUDIO_GATEWAY_URL` | — | Gateway C8 URL; unset leaves `llm-judge` not-configured and the executor without its Gateway collaborator |
 | `STUDIO_GATEWAY_CREDENTIAL_FILE` | — (chart: `/var/run/secrets/weftplane/gateway-token`) | Projected SA token file (audience `weftplane-gateway`; kubelet-rotated, re-read per request) for Gateway exchange; required in-cluster when `STUDIO_GATEWAY_URL` is set |
 | `STUDIO_EXECUTOR_ENABLED` | `false` | Boot the run lifecycle driver (requires Gateway, Core, and Eval collaborators) |
-| `STUDIO_EVAL_MODEL` | — | Model the eval sessions ride through Gateway; required when the executor is enabled |
 | `STUDIO_BUDGET_TOKEN_CAP_DEFAULT` | `200000` | Default run token budget cap |
 | `STUDIO_BUDGET_COST_CAP_MICROS_DEFAULT` | `5000000` | Default run cost cap (micros) |
 | `STUDIO_WORKSPACE_SANDBOX_LIMIT` | `3` | Concurrent sandboxes per workspace |
+| `STUDIO_RATE_LIMIT_RUN_STARTS` | `10` | Per-principal run starts per minute |
+| `STUDIO_RATE_LIMIT_WRITES` | `60` | Per-principal write requests per minute |
+| `STUDIO_RATE_LIMIT_READS` | `300` | Per-principal read requests per minute |
+| `STUDIO_RETENTION_DAYS` | `90` | Days run results and transcripts are retained (1–365) |
+
+## Quickstart
+
+```sh
+# 1. Build and run the tests (Go + web).
+make build
+make test
+(cd web && npm ci && npm test && npm run build)
+
+# 2. Install the chart (see chart/weftplane-studio/README.md for required
+#    Secrets: database DSN, TLS cert/key, Core service principal; plus the
+#    projected Gateway token when gateway.url is set).
+helm install weftplane-studio \
+  oci://ghcr.io/weftplane/weftplane-studio --version 1.0.3 \
+  --set database.existingSecret=studio-db \
+  --set tls.existingSecret=studio-tls \
+  --set core.url=https://weftplane-core:8443 \
+  --set core.servicePrincipal.existingSecret=studio-sp
+```
+
+Open the Studio UI from the API service, sign in through Core, and use the
+**Catalog**, **Workflows**, **Eval sets**, and **Runs** views. The UI serves
+embedded assets; `npm run dev` proxies `/auth`, `/v1`, and `/csp-report` to
+:9447 for UI development. Screenshots are not checked into this repo; the
+views are exercised by the web tests under `web/src/test/`.
 
 ## Development
 
@@ -131,7 +217,12 @@ Web UI: `cd web && npm ci && npm run dev` (Vite on :5173, proxies `/auth`,
 - [docs/design-studio.md](docs/design-studio.md) — architecture truth
 - [docs/plan-studio.md](docs/plan-studio.md) — Phase-7 milestones, work
   breakdown, test plan, risks
-- [api/openapi.yaml](api/openapi.yaml) — Studio REST API contract
+- [docs/api-reference.md](docs/api-reference.md) — alpha API reference
+- [docs/deprecation.md](docs/deprecation.md) — API/deprecation policy
+- [docs/air-gap.md](docs/air-gap.md) — air-gapped installation notes
+- [docs/ga-checklist.md](docs/ga-checklist.md) — GA checklist and blockers
+- [api/openapi.yaml](api/openapi.yaml) — Studio REST API contract (served at
+  `/openapi.json`)
 - [CHANGELOG.md](CHANGELOG.md) — release history
 - [chart/weftplane-studio/README.md](chart/weftplane-studio/README.md) — chart
   prerequisites and posture

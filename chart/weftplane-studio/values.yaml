@@ -71,16 +71,13 @@ gateway:
 
 # §5.2 run lifecycle executor. Enabling requires core.url +
 # core.servicePrincipal.existingSecret (the sandbox route and lease
-# credentials ride the Core principal) and gateway.url (the §4.5 eval
-# sessions) — the boot fail-fasts otherwise. The run driver is a
-# single-writer loop: replicaCount MUST stay 1 (the template refuses to
-# render otherwise).
+# credentials ride the Core principal) and gateway.url (budget + run
+# lease + judge; eval sessions invoke the candidate's in-sandbox
+# endpoint and need no model setting) — the boot fail-fasts otherwise.
+# The run driver is a single-writer loop: replicaCount MUST stay 1 (the
+# template refuses to render otherwise).
 executor:
   enabled: false
-  # Model the eval sessions ride (STUDIO_EVAL_MODEL): the gateway routes
-  # it under the workspace policy; the boot fail-fasts when the executor
-  # is enabled without it.
-  evalModel: ""
 
 config:
   # Audience accepted on access JWTs (Core mints aud=weftplane-core).
@@ -109,6 +106,13 @@ config:
   # Operator token-pickup flow (POST /auth/login). False closes the
   # route (404) and reports it on GET /auth/config.
   pickupEnabled: true
+  # Per-principal API edge rate limits (requests/minute, §7.4).
+  rateLimitRunStarts: 10
+  rateLimitWrites: 60
+  rateLimitReads: 300
+  # Retention for run results and redacted transcripts (days, 1..365;
+  # default 90). A background sweep runs at boot and hourly.
+  retentionDays: 90
   # Serve the SPA from this path when the image does not embed it
   # (dev/post-hoc postures). Empty = embedded dist only.
   staticDir: ""
@@ -125,6 +129,12 @@ networkPolicy:
   # Extra ingress sources for the API port (namespace names), e.g. the
   # console or ingress namespace when not co-located.
   allowedPeerNamespaces: []
+  # Extra namespaces where Core, Gateway, or Lens pods run. Egress peers
+  # combine kubernetes.io/metadata.name with the component pod label;
+  # the release namespace is always included. SandboxRun namespaces
+  # labeled weftplane.io/sandbox=true are always admitted on TCP 8080
+  # (Service port 80 DNATs to the adapter container port 8080).
+  platformNamespaces: []
 
 resources:
   requests:

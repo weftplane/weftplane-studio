@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // Spec is the AgentWorkflow body under WorkflowDraft.spec.
@@ -109,6 +111,7 @@ var draftKeys = map[string]bool{
 // problems come back as workflow-invalid errors pointing at the
 // envelope node; semantic validation lives in Validate.
 func ParseDraft(raw []byte) (*Draft, []ValidationError) {
+	raw = yamlToJSON(raw)
 	obj, ok := decodeObject(raw, "")
 	if !ok {
 		return nil, []ValidationError{{Code: CodeWorkflowInvalid, Pointer: "",
@@ -143,6 +146,25 @@ func ParseDraft(raw []byte) (*Draft, []ValidationError) {
 		return nil, errs
 	}
 	return d, nil
+}
+
+// yamlToJSON accepts the design's YAML authoring surface while keeping the
+// strict JSON decoder as the single validator; JSON bodies pass through
+// untouched so their error messages are unchanged.
+func yamlToJSON(raw []byte) []byte {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		return trimmed
+	}
+	var v any
+	if err := yaml.Unmarshal(trimmed, &v); err != nil {
+		return trimmed
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return trimmed
+	}
+	return out
 }
 
 var specKeys = map[string]bool{

@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document | `plan-studio.md` |
-| Status | Draft v0.1 (2026-11-17) — awaiting cross-doc consistency pass |
+| Status | v1.0 (2026-12-28) — shipped baseline; reconciled to the implementation; supersedes Draft v0.1 (2026-11-17) |
 | Scope | Phase-7 milestones (M7a–M7b), work breakdown, dependencies, test plan, risks, supply-chain requirements |
 | Companion | `design-studio.md` (architecture truth) |
 
@@ -13,18 +13,18 @@
 
 ## 1. Summary
 
-This plan operationalizes `design-studio.md` for **Phase 7 — Studio + GA** (`plan-platform.md` §4): a Studio alpha with composition, eval sets, and sandbox test runs via Gateway, the AgentWorkflow spec finalized (design-only), and Studio's contribution to the GA review. Two milestones:
+This plan operationalizes `design-studio.md` for **Phase 7 — Studio + GA** (`plan-platform.md` §4): a Studio alpha with composition, eval sets, and sandbox test runs with in-sandbox eval invocation (Gateway for leases/judge), the AgentWorkflow spec finalized (design-only), and Studio's contribution to the GA review. Two milestones:
 
 - **M7a — Composition & Sandbox Infrastructure:** drafts with digest pinning, Core-mediated catalog/publish, SandboxRun provisioning and teardown.
 - **M7b — Evaluation & Alpha:** eval sets, graders, Studio-driven runs, scoring/baseline deltas, redaction, comparability.
 
-Phase-7 exit criteria (`plan-platform.md` §4) map to Studio as: **stable REST v1** → the Studio API frozen at v1 (§7 of the design); **CRDs v1beta1** → SandboxRun v1beta1 (per OQ-studio-02 adoption); **documented deprecation process** → Studio API + CRD deprecation policy published with the v1 docs; **GA review** → design §10 OQs dispositioned or owned.
+Phase-7 exit criteria (`plan-platform.md` §4) map to Studio as: **stable REST v1** → the Studio API frozen at v1 (§7 of the design); **CRDs v1beta1** → SandboxRun promoted to v1beta1 if adopted — the shipped Operator contract is `agents.weftplane.io/v1alpha1` (`internal/sandbox/sandbox.go:27`); v1beta1 promotion is deferred pending Core/Operator contract changes, and Studio does not switch CR versions unilaterally; **documented deprecation process** → Studio API + CRD deprecation policy published with the v1 docs (`docs/deprecation.md`); **GA review** → design §10 OQs dispositioned or owned (see `docs/ga-checklist.md`).
 
 ## 2. Milestones
 
 ### 2.1 M7a — Composition & Sandbox Infrastructure
 
-**Scope in:** `studio-api` skeleton (ports, config, authn per design §7.1); drafts + revisions with pin validation (§3.2–§3.3); catalog browsing via Core C2/C3; publish handoff (§3.4); SandboxRun CRD adopted (OQ-studio-02) with Operator controller (provision, conditions, TTL, teardown, orphan sweep — §5); Core sandbox route + `sa/studio` + `author` role (OQ-studio-03); Gateway run-lease profile (OQ-studio-04); Gate sandbox admission context (OQ-studio-10); React UI: catalog browsers, definition canvas, revision diff.
+**Scope in:** `studio-api` skeleton (ports, config, authn per design §7.1); drafts + revisions with pin validation (§3.2–§3.3); catalog browsing via Core C2/C3; Core-mediated inline artifact publish handoff (§3.4: optional SemVer `version` default `0.1.<revision>`, C3 artifact name validation, prompt-ref resolution and inline descriptor/instructions-layer compilation, Core `201 policyPending` semantics, no Studio Registry writes); SandboxRun CRD adopted (OQ-studio-02) with Operator controller (provision, conditions, TTL, teardown, orphan sweep — §5); Core sandbox route + `sa/studio` + `author` role (OQ-studio-03); Gateway run-lease profile (OQ-studio-04); Gate sandbox admission context (OQ-studio-10); React UI: catalog browsers, definition canvas, revision diff.
 
 **Scope out:** eval execution (M7b); workflow authoring UI (M7b); Console deep links; workload-cluster sandboxes; custom graders.
 
@@ -32,7 +32,7 @@ Phase-7 exit criteria (`plan-platform.md` §4) map to Studio as: **stable REST v
 
 - [ ] A draft composed from ≥3 catalog piece kinds (prompt, skill, tool) saves with digest pins; a floating tag is rejected `studio-pin-invalid` with the piece named.
 - [ ] Revision history is immutable and content-addressed; `If-Match` conflict returns 409.
-- [ ] Publish routes through Core → Registry validate ∥ Gate pre-check; a tombstoned pin fails publish naming the piece; no Gate bypass path exists in code review.
+- [ ] Publish compiles the stored revision into an inline C3 artifact and routes through Core → Registry validate ∥ Gate pre-check (Core mediates Registry staging/commit; Core `201 policyPending` means committed while pre-check pending); a tombstoned pin or unresolvable prompt fails publish naming the piece; a Core `422 policy-denied`/`validation-failed`/`409` maps to Studio `409 studio-not-publishable`, Core `401`/`403` to `403 studio-forbidden`, and Core `503 policy-precheck-unavailable` vs unavailable to distinct retryable `503`s; no Gate bypass path exists in code review.
 - [ ] A sandbox provisions on the management cluster from a draft revision, agent becomes Ready, and — with no eval — the lease and namespace still tear down at TTL.
 - [ ] Chaos: Operator kill mid-run → reap on restart; CR deletion → orphan sweep reaps namespace. Zero orphaned namespaces in the §5 soak.
 - [ ] Contract tests: C8 token-exchange + budget fixtures green; C2/C3 resolution fixtures green; C1 sandbox-route fixtures green.
@@ -43,9 +43,9 @@ Phase-7 exit criteria (`plan-platform.md` §4) map to Studio as: **stable REST v
 |---|---|
 | Repo un-stub (`weftplane-studio`): Go module, chart, CI, OpenAPI skeleton | CI green; chart installs; `make local-up` includes Studio at T0 |
 | Authn/RBAC module: JWKS validation, role table, D-core-20 forwarding | Authz matrix tests (§5) green; no context-less spoke call possible |
-| `composition` module + pin validation + revision store | Pin matrices from design §9 unit row green |
+| `composition` module + pin validation + revision store + inline artifact publish handoff | Pin matrices and inline artifact/Core publish mapping tests from design §9 unit row green |
 | Core carries: sandbox route, `sa/studio`, `author` role (OQ-studio-03 landed in `design-core.md`) | C1 contract tests cover the route; role row in permission matrix |
-| SandboxRun CRD + Operator controller: provision, TTL, finalizer, sweep (OQ-studio-02 landed in `design-operator.md`) | CRD v1beta1 published; teardown/chaos criteria above pass |
+| SandboxRun CRD + Operator controller: provision, TTL, finalizer, sweep (OQ-studio-02 landed in `design-operator.md`) | CRD v1alpha1 shipped from `weftplane-operator`; v1beta1 deferred pending Core/Operator promotion; teardown/chaos criteria above pass |
 | Gate sandbox context (OQ-studio-10 landed in `design-gate.md`) | Baseline enforced, approvals skipped, decision record shows context |
 | Gateway lease profile (OQ-studio-04 landed in `design-gateway.md`) | Exchange → sandbox `/v1/infer` works end-to-end on kind |
 | UI: browsers, canvas, diff, publish dialog | Demo: compose → publish a two-piece agent from the browser |
@@ -63,7 +63,7 @@ Phase-7 exit criteria (`plan-platform.md` §4) map to Studio as: **stable REST v
 - [ ] Canary credentials planted in fixtures appear in **no** stored row or API response (§4.7).
 - [ ] Eval spans visible via Core's C9 proxy carry revision-hash `release.digest` + `weftplane.sandbox.run_id` (§4.6).
 - [ ] `workflow validate` rejects every §6.6 catalog case; the same fixtures pass as positives when mutated to valid.
-- [ ] Phase-7 GA checklist: Studio API frozen at v1 with deprecation policy; SandboxRun v1beta1 (if adopted); §10 OQs each dispositioned or owned with a target.
+- [ ] Phase-7 GA checklist: Studio API frozen at v1 with deprecation policy; SandboxRun v1beta1 (if adopted — currently v1alpha1 shipped; v1beta1 deferred pending Core/Operator promotion); §10 OQs each dispositioned or owned with a target. See `docs/ga-checklist.md` for current status and external blockers.
 
 **Work breakdown:**
 
@@ -77,15 +77,15 @@ Phase-7 exit criteria (`plan-platform.md` §4) map to Studio as: **stable REST v
 | Delta reports + flakiness | Baseline-vs-candidate golden reports match |
 | C9 comparability (OQ-studio-05 landed in `design-lens.md`) | Eval-vs-prod comparison view queries Lens through Core proxy |
 | Workflow authoring + validator (§6.5–§6.6) | Fixture matrix green; no execution path exists in code |
-| Alpha docs: API reference, deprecation policy, air-gapped notes | Published to docs site; GA checklist row closed |
+| Alpha docs: API reference, deprecation policy, air-gapped notes | Published in-repo: `docs/api-reference.md`, `docs/deprecation.md`, `docs/air-gap.md`; GA checklist in `docs/ga-checklist.md` |
 
 ## 3. Scope and deliverables
 
 | Deliverable | Milestone | Notes |
 |---|---|---|
-| `studio-api` (Go 1.25) + `studio-ui` (React/Vite/TS, console design tokens) | M7a→M7b | One repo `weftplane-studio`; image `ghcr.io/weftplane/studio` |
-| Studio API v1 (proposed C13) frozen with deprecation policy | M7b | GA exit criterion |
-| SandboxRun CRD v1beta1 + Operator controller | M7a | Pending OQ-studio-02 adoption; CRD ships from `weftplane-operator` |
+| `studio-api` (Go 1.27.5) + `studio-ui` (React/Vite/TS, console design tokens) | M7a→M7b | One repo `weftplane-studio`; image `ghcr.io/weftplane/weftplane-studio` |
+| Studio API v1 (proposed C13) frozen with deprecation policy | M7b | GA exit criterion; see `docs/api-reference.md` and `docs/deprecation.md` |
+| SandboxRun CRD `agents.weftplane.io/v1alpha1` + Operator controller | M7a | Shipped from `weftplane-operator`; v1beta1 promotion deferred pending Core/Operator contract change |
 | Built-in grader set + eval fixture schema (OQ-studio-11) | M7b | Fixture package published like Lens §5.1 |
 | Charts: `weftplane-studio` (optional, §2.2 of design) | M7a | T0/T1 default on; T2 mgmt-cluster only |
 
@@ -135,7 +135,7 @@ Release gate: no `v1.0.0` tag while a consuming repo's contract tests fail again
 
 ## 7. Open items
 
-All OQ-studio-01…11 from `design-studio.md` §10, with owners and targets as listed there. M7a entry requires: 01 (C13 designation), 02, 03, 04, 10 dispositioned. M7b entry adds 05 (C9 comparability). Items 06–09 and 11 do not block milestones and are tracked to their owners.
+All OQ-studio-01…11 from `design-studio.md` §10, with owners and targets as listed there; each row now carries a 2026-12-28 disposition. M7a entry requires: 01 (C13 designation), 02, 03, 04, 10 dispositioned. M7b entry adds 05 (C9 comparability). Items 06–09 and 11 do not block milestones and are tracked to their owners.
 
 Tracker (`plan-platform.md` §6): Studio pair moves ⚪ → 🟡 (this writing) → 🔵 on review → ✅ after the cross-doc consistency pass and security review.
 

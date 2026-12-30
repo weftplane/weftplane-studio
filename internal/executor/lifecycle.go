@@ -136,10 +136,10 @@ func (l *Loop) provision(ctx context.Context, st *drive, row store.RunRow) error
 
 // submitOnce resolves the definition, composes the §5.7 document,
 // records the sandbox ref, and submits with the lease token. It answers
-// done=true once Core accepted the submission. The CR pins the CONCRETE
-// resolved definition: digest = sha256 over the canonical flat spec,
-// never the revision hash (that stays in the manifest and the run
-// record — ruling (a)).
+// done=true once Core accepted the submission. spec.definitionDigest
+// pins the CONCRETE resolved definition (sha256 over the canonical flat
+// spec); the candidate ref (draft revision hash or release digest) rides
+// the weftplane.release.digest annotation for C9 (D-studio-11).
 func (l *Loop) submitOnce(
 	ctx context.Context, st *drive, row store.RunRow, m *runs.RunManifest,
 	lease gateway.Lease, applied gateway.Budget,
@@ -154,6 +154,7 @@ func (l *Loop) submitOnce(
 		Project:          defaultProject,
 		DefinitionDigest: digest,
 		Definition:       def,
+		ReleaseDigest:    m.Candidate.Ref(),
 		TTL:              l.deps.SandboxTTL,
 		Resources:        sandbox.DefaultResources(),
 		TelemetryIngest:  true,
@@ -250,12 +251,20 @@ type fatalProvision struct{ err error }
 func (e *fatalProvision) Error() string { return e.err.Error() }
 func (e *fatalProvision) Unwrap() error { return e.err }
 
-// finalize decides the terminal state (§5.2 steps 7-8): a budget that
-// closed before every case recorded marks the run incomplete and lands
-// it failed with the budget-exhausted modifier (§4.8 — partial results
-// ride the run); a complete run lands succeeded. Teardown and the
-// budget forget happen in land, after which the CAS fires.
+// finalize decides the terminal state (§5.2 steps 7-8): a sandbox that
+// expired under a live run lands expired; otherwise a budget that closed
+// before every case recorded marks the run incomplete and lands it failed
+// with the budget-exhausted modifier (§4.8 — partial results ride the
+// run); a complete run lands succeeded. Teardown and the budget forget
+// happen in land, after which the CAS fires.
 func (l *Loop) finalize(ctx context.Context, st *drive, row store.RunRow) error {
+	gone, err := l.sandboxGone(ctx, row)
+	if err != nil {
+		return err
+	}
+	if gone || st.expired.Load() {
+		return l.expireRun(ctx, st, row, "sandbox expired before the run finalized")
+	}
 	if st.denied.Load() {
 		if err := l.deps.Backend.SetRunIncomplete(ctx, row.WorkspaceID, st.id); err != nil && !errors.Is(err, store.ErrRunState) {
 			return &driverError{err}
@@ -264,6 +273,31 @@ func (l *Loop) finalize(ctx context.Context, st *drive, row store.RunRow) error 
 			"run.failed.budget_exhausted", "budget closed before all cases recorded; partial results kept")
 	}
 	return l.land(ctx, st, row, runs.StatusSucceeded, "", "run.succeeded", "")
+}
+
+// sandboxGone reports whether the SandboxRun vanished or completed
+// teardown while the run was live — the Operator TTL fire runs while
+// Studio still holds running/finalizing, and a still-live run settles
+// expired instead of fabricating success or failure.
+func (l *Loop) sandboxGone(ctx context.Context, row store.RunRow) (bool, error) {
+	conds, err := l.deps.Core.SandboxRunConditions(ctx, row.WorkspaceID, row.ID)
+	switch {
+	case err == nil:
+		return conds.TeardownComplete, nil
+	case errors.Is(err, ErrSandboxGone), errors.Is(err, ErrSandboxPending):
+		return true, nil
+	case retryable(err):
+		return false, nil
+	default:
+		return false, &driverError{err}
+	}
+}
+
+// expireRun lands the expired terminal state: teardown, budget forget,
+// ledger, CAS. Valid from running and finalizing.
+func (l *Loop) expireRun(ctx context.Context, st *drive, row store.RunRow, detail string) error {
+	st.expired.Store(true)
+	return l.land(ctx, st, row, runs.StatusExpired, "", "run.expired.sandbox_gone", detail)
 }
 
 // observeCancel re-reads the run row; a cancelled run settles (teardown

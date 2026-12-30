@@ -1,0 +1,16 @@
+{
+  "proposed": {"tokenCap": 200000, "costCapMicros": 5000000, "currency": "USD"},
+  "applied": {"tokenCap": 150000, "costCapMicros": 5000000, "currency": "USD"},
+  "infer": {
+    "model": "claude-sonnet-5-5",
+    "system": "score strictly",
+    "messages": [{"role": "user", "content": "case output"}],
+    "maxTokens": 256,
+    "temperature": 0
+  },
+  "infer_response": {
+    "content": [{"type": "text", "text": "{\"score\":0.5,\"rationale\":\"partial\"}"}],
+    "usage": {"input_tokens": 12, "output_tokens": 8}
+  },
+  "budget_denial_status": 429
+}

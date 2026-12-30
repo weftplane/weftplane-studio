@@ -8,6 +8,8 @@ export class Problem extends Error {
     public detail?: string,
     public piece?: ProblemPiece,
     public requestId?: string,
+    public details?: unknown,
+    public ruleIds?: string[],
   ) {
     super(title);
   }
@@ -55,7 +57,19 @@ async function parseProblem(res: Response): Promise<Problem> {
   } catch {
     // non-problem body: keep the generic shape
   }
-  return new Problem(res.status, body.type, body.title, body.detail, body.piece, requestId ?? body.requestId);
+  const ruleIds = Array.isArray((body as ProblemBody & { ruleIds?: unknown }).ruleIds)
+    ? ((body as ProblemBody & { ruleIds: unknown[] }).ruleIds.filter((x) => typeof x === "string") as string[])
+    : undefined;
+  return new Problem(
+    res.status,
+    body.type,
+    body.title,
+    body.detail,
+    body.piece,
+    requestId ?? body.requestId,
+    body.details,
+    ruleIds,
+  );
 }
 
 async function delay(ms: number): Promise<void> {
@@ -65,6 +79,9 @@ async function delay(ms: number): Promise<void> {
 export interface RequestOptions {
   method?: string;
   body?: unknown;
+  // Raw body for text editors (workflow YAML); mutually exclusive with body.
+  rawBody?: string;
+  rawContentType?: string;
   idempotencyKey?: string;
   signal?: AbortSignal;
   headers?: Record<string, string>;
@@ -80,14 +97,18 @@ export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T
     ...opts.headers,
   };
   if (accessToken) headers.authorization = `Bearer ${accessToken}`;
-  if (opts.body !== undefined) headers["content-type"] = "application/json";
+  if (opts.rawBody !== undefined) {
+    headers["content-type"] = opts.rawContentType ?? "application/yaml";
+  } else if (opts.body !== undefined) {
+    headers["content-type"] = "application/json";
+  }
   if (method !== "GET" && method !== "HEAD") headers["idempotency-key"] = opts.idempotencyKey ?? uuidv7();
 
   const attempt = async (): Promise<Response> =>
     fetch(path, {
       method,
       headers,
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      body: opts.rawBody !== undefined ? opts.rawBody : opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       signal: opts.signal,
     });
 

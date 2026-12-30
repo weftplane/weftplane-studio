@@ -77,6 +77,7 @@ type testStack struct {
 	backend   *fakeBackend
 	policy    *fakePolicy
 	catalog   *fakeCatalog
+	resolver  *fakePromptResolver
 	role      *atomic.Pointer[string]
 	actor     *atomic.Pointer[string]
 	workspace *atomic.Pointer[string]
@@ -125,17 +126,21 @@ func newTestStack(t *testing.T, role string) *testStack {
 	backend := newFakeBackend()
 	policy := &fakePolicy{verdict: PolicyPending}
 	catalog := &fakeCatalog{}
+	resolver := &fakePromptResolver{material: PromptMaterial{
+		Description: "default test profile",
+		ModelHints:  &struct{ Providers []string }{Providers: []string{"Gateway"}},
+	}}
 	clock := &atomic.Int64{}
 	clock.Store(time.Date(2026, 11, 17, 10, 12, 0, 0, time.UTC).UnixNano())
 	dep := Deps{
-		Backend: backend, Policy: policy, Catalog: catalog,
+		Backend: backend, Policy: policy, Catalog: catalog, PromptResolver: resolver,
 		Now: func() time.Time { return time.Unix(0, clock.Load()) },
 	}
 	h := &handlers{deps: dep}
 
 	s := &testStack{
 		auth: authz.New(verifier, introspector, table), h: h,
-		backend: backend, policy: policy, catalog: catalog,
+		backend: backend, policy: policy, catalog: catalog, resolver: resolver,
 		role: roleRef, actor: actorRef, workspace: wsRef,
 		keys: key, now: clock, whoami: whoami, jwks: jwks,
 		tokenExp: time.Now().Add(time.Hour),
@@ -355,7 +360,11 @@ func (f *fakeBackend) ApplyPublish(_ context.Context, p store.PublishParams) (st
 		return store.DraftRow{}, store.ErrDraftNotFound
 	}
 	if d.Status == "published" {
-		if d.PublishedDigest != nil && *d.PublishedDigest == p.RevisionHash {
+		committed := d.PublishedRevisionHash
+		if committed == nil {
+			committed = d.PublishedDigest
+		}
+		if committed != nil && *committed == p.RevisionHash {
 			d.Revision, d.RevisionHash = p.Revision, p.RevisionHash
 			return *d, nil
 		}
@@ -367,8 +376,13 @@ func (f *fakeBackend) ApplyPublish(_ context.Context, p store.PublishParams) (st
 	if p.Verdict == "pending" {
 		d.Status, d.PublishingDigest, d.UpdatedAt = "publishing", &p.RevisionHash, p.At
 	} else {
+		release := p.ReleaseDigest
+		if release == "" {
+			release = p.RevisionHash
+		}
+		committed := p.RevisionHash
 		d.Status, d.PublishingDigest, d.UpdatedAt = "published", nil, p.At
-		d.PublishedDigest = &p.RevisionHash
+		d.PublishedDigest, d.PublishedRevisionHash = &release, &committed
 	}
 	d.Revision, d.RevisionHash = p.Revision, p.RevisionHash
 	return *d, nil
@@ -418,6 +432,38 @@ type fakeCatalog struct {
 	page CatalogPage
 	err  error
 	last CatalogRequest
+}
+
+// fakePublisher records the handoff and answers a scripted Core result.
+type fakePublisher struct {
+	result PublishResult
+	err    error
+	last   PublishInput
+	calls  int
+}
+
+func (f *fakePublisher) PublishDraft(_ context.Context, in PublishInput) (PublishResult, error) {
+	f.calls++
+	f.last = in
+	return f.result, f.err
+}
+
+// fakePromptResolver returns scripted prompt material for publish-time refs.
+type fakePromptResolver struct {
+	material      PromptMaterial
+	err           error
+	calls         int
+	lastWorkspace string
+	lastName      string
+	lastDigest    string
+}
+
+func (f *fakePromptResolver) FetchPromptMaterial(_ context.Context, workspaceID, name, digest string) (PromptMaterial, error) {
+	f.calls++
+	f.lastWorkspace = workspaceID
+	f.lastName = name
+	f.lastDigest = digest
+	return f.material, f.err
 }
 
 func (f *fakeCatalog) Browse(_ context.Context, req CatalogRequest) (CatalogPage, error) {

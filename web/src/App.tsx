@@ -1,8 +1,11 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 import { CatalogPage } from "./routes/Catalog.js";
 import { ComposePage } from "./routes/Compose.js";
+import { EvalSetsPage } from "./routes/EvalSets.js";
 import { LoginPage } from "./routes/Login.js";
 import { RevisionsPage } from "./routes/Revisions.js";
+import { RunsPage } from "./routes/Runs.js";
+import { WorkflowsPage } from "./routes/Workflows.js";
 import { DraftProvider } from "./state/draft.jsx";
 import { SessionProvider, useSession } from "./state/session.jsx";
 import { WorkspaceProvider, useWorkspace } from "./state/workspace.jsx";
@@ -39,6 +42,9 @@ function Shell({ children }: { children: React.ReactNode }) {
           <a href="/catalog">Catalog</a>
           <a href="/compose">Compose</a>
           <a href="/revisions">Revisions</a>
+          <a href="/eval-sets">Eval sets</a>
+          <a href="/runs">Runs</a>
+          <a href="/workflows">Workflows</a>
         </nav>
         <div className="topbar-right">
           <span className="muted">{whoami?.principal?.displayName || whoami?.principal?.email}</span>
@@ -97,6 +103,30 @@ export function App() {
           element={
             <Guarded>
               <RevisionsPage />
+            </Guarded>
+          }
+        />
+        <Route
+          path="/eval-sets"
+          element={
+            <Guarded>
+              <EvalSetsPage />
+            </Guarded>
+          }
+        />
+        <Route
+          path="/runs"
+          element={
+            <Guarded>
+              <RunsPage />
+            </Guarded>
+          }
+        />
+        <Route
+          path="/workflows"
+          element={
+            <Guarded>
+              <WorkflowsPage />
             </Guarded>
           }
         />

@@ -141,6 +141,21 @@ func TestFetchPromptArtifact_ResolveNotFoundRefused(t *testing.T) {
 	}
 }
 
+func TestFetchPromptArtifact_DetailNotFoundOrGoneRefused(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusGone} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			hits := map[string]int{}
+			srv := resolveServer(t, pinDigest, status, `[{"digest":"`+pinDigest+`"}]`, &hits)
+			defer srv.Close()
+
+			_, err := newClient(t, srv).FetchPromptArtifact(context.Background(), "ws-1", "triage-prompt", pinDigest)
+			if !errors.Is(err, ErrPieceUnresolvable) {
+				t.Fatalf("want ErrPieceUnresolvable for a %d detail lookup, got %v", status, err)
+			}
+		})
+	}
+}
+
 // Compile-time guard: the query contract (workspace/type/name/digest)
 // is load-bearing on Core's side — assert the resolve leg received it.
 func TestFetchPromptArtifact_ResolveQueryCarriesPin(t *testing.T) {

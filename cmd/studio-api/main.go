@@ -35,6 +35,7 @@ import (
 	"github.com/weftplane/weftplane-studio/internal/executor"
 	"github.com/weftplane/weftplane-studio/internal/gateway"
 	"github.com/weftplane/weftplane-studio/internal/grading"
+	"github.com/weftplane/weftplane-studio/internal/ratelimit"
 	"github.com/weftplane/weftplane-studio/internal/redaction"
 	"github.com/weftplane/weftplane-studio/internal/store"
 )
@@ -74,6 +75,24 @@ func run(log *slog.Logger) error {
 	if err := st.Migrate(ctx); err != nil {
 		return err
 	}
+	rctx, rcancel := context.WithCancel(ctx)
+	retDone := make(chan struct{})
+	go func() {
+		defer close(retDone)
+		st.RunRetention(rctx, cfg.RetentionDays, time.Hour, func(res store.PurgeResult, err error) {
+			if err != nil {
+				log.Warn("retention sweep failed", "err", err)
+				return
+			}
+			if res.Results > 0 || res.Transcripts > 0 {
+				log.Info("retention sweep", "results", res.Results, "transcripts", res.Transcripts)
+			}
+		})
+	}()
+	defer func() {
+		rcancel()
+		<-retDone
+	}()
 
 	jwksURL := cfg.CoreJWKSURL
 	if jwksURL == "" {
@@ -88,6 +107,11 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	authorizer := authz.New(verifier, introspector, table)
+	authorizer.Limiter = ratelimit.New(ratelimit.Limits{
+		RunStarts: cfg.RateLimitRunStarts,
+		Writes:    cfg.RateLimitWrites,
+		Reads:     cfg.RateLimitReads,
+	}, nil)
 
 	policy, gw, err := wireSpokes(cfg, log)
 	if err != nil {
@@ -105,19 +129,14 @@ func run(log *slog.Logger) error {
 	if cfg.ExecutorEnabled {
 		// The real adapters ride the collaborators wireSpokes built; an
 		// unset Core or Gateway URL is a wiring error — New fails fast on
-		// the missing dep rather than holding every run honest. The eval
-		// model is likewise boot-checked: a session without a model
-		// would lose every attempt silently.
+		// the missing dep rather than holding every run honest. Eval
+		// sessions go to the candidate's in-sandbox endpoint, whose
+		// materialized definition carries the resolved model and
+		// instructions, so no eval-model env is required.
 		if policy == nil {
 			return errors.New("executor: STUDIO_CORE_URL and STUDIO_SERVICE_PRINCIPAL are required when STUDIO_EXECUTOR_ENABLED is set: sandbox provisioning has no Core client")
 		}
-		if cfg.EvalModel == "" {
-			return errors.New("executor: STUDIO_EVAL_MODEL is required when STUDIO_EXECUTOR_ENABLED is set: eval sessions have no model")
-		}
-		var eval executor.EvalClient
-		if gw != nil {
-			eval = &executor.GatewayEval{Gateway: gw, Model: cfg.EvalModel}
-		}
+		var eval executor.EvalClient = &executor.SandboxEval{}
 		execLoop, err = executor.New(executor.LoopDeps{
 			Backend:       st,
 			Gateway:       gw,

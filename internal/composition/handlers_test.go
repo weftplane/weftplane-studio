@@ -389,6 +389,106 @@ func TestPublishOutcomes(t *testing.T) {
 	})
 }
 
+func TestPublishCoreHandoff(t *testing.T) {
+	release := "sha256:" + strings.Repeat("ab", 32)
+	t.Run("commits Core release digest onto the draft", func(t *testing.T) {
+		s := newTestStack(t, "author")
+		_, id, hash := createDraft(t, s, "sre-triage", pieceJSON("tool", "k", validPin, "clear"))
+		pub := &fakePublisher{result: PublishResult{ReleaseDigest: release}}
+		s.h.deps.Publisher = pub
+		body, _ := json.Marshal(map[string]string{"revisionHash": hash})
+		rec := s.runWith(t, authz.CapPublish, s.h.publish, http.MethodPost,
+			"/v1/workspaces/"+testWorkspace+"/drafts/"+id+"/publish", body,
+			map[string]string{"Idempotency-Key": "pub-core-1"}, map[string]string{"draftId": id})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("publish: %d %s", rec.Code, rec.Body.String())
+		}
+		m := decodeBody(t, rec)
+		if m["outcome"] != "published" || m["releaseDigest"] != release {
+			t.Fatalf("publish outcome: %s", rec.Body.String())
+		}
+		if pub.calls != 1 || pub.last.RevisionHash != hash || pub.last.IdempotencyKey != "pub-core-1" {
+			t.Fatalf("handoff input: %+v", pub.last)
+		}
+		rec = s.runWith(t, authz.CapDraftsRead, s.h.getDraft, http.MethodGet,
+			"/v1/workspaces/"+testWorkspace+"/drafts/"+id, nil, nil, map[string]string{"draftId": id})
+		d := decodeBody(t, rec)
+		if d["status"] != "published" || d["published_digest"] != release {
+			t.Fatalf("draft after Core publish: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("policy-denied names ruleIds", func(t *testing.T) {
+		s := newTestStack(t, "author")
+		_, id, hash := createDraft(t, s, "sre-triage", pieceJSON("tool", "k", validPin, "clear"))
+		s.h.deps.Publisher = &fakePublisher{err: &PublishDeniedError{
+			Detail: "license rule failed", RuleIDs: []string{"publish-license"},
+		}}
+		body, _ := json.Marshal(map[string]string{"revisionHash": hash})
+		rec := s.runWith(t, authz.CapPublish, s.h.publish, http.MethodPost,
+			"/v1/workspaces/"+testWorkspace+"/drafts/"+id+"/publish", body, nil, map[string]string{"draftId": id})
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("denied: %d %s", rec.Code, rec.Body.String())
+		}
+		if typ := problemType(t, rec); !strings.Contains(typ, "studio-not-publishable") {
+			t.Fatalf("problem type: %s", typ)
+		}
+		if ids, _ := decodeBody(t, rec)["ruleIds"].([]any); len(ids) != 1 || ids[0] != "publish-license" {
+			t.Fatalf("ruleIds: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("Core conflict maps to 409", func(t *testing.T) {
+		s := newTestStack(t, "author")
+		_, id, hash := createDraft(t, s, "sre-triage", pieceJSON("tool", "k", validPin, "clear"))
+		s.h.deps.Publisher = &fakePublisher{err: &PublishConflictError{Detail: "expected version 2 does not match"}}
+		body, _ := json.Marshal(map[string]string{"revisionHash": hash})
+		rec := s.runWith(t, authz.CapPublish, s.h.publish, http.MethodPost,
+			"/v1/workspaces/"+testWorkspace+"/drafts/"+id+"/publish", body, nil, map[string]string{"draftId": id})
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("conflict: %d %s", rec.Code, rec.Body.String())
+		}
+		if typ := problemType(t, rec); !strings.Contains(typ, "studio-not-publishable") {
+			t.Fatalf("problem type: %s", typ)
+		}
+		if detail, _ := decodeBody(t, rec)["detail"].(string); !strings.Contains(detail, "expected version 2") {
+			t.Fatalf("conflict detail: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("fail-closed precheck is retryable 503", func(t *testing.T) {
+		s := newTestStack(t, "author")
+		_, id, hash := createDraft(t, s, "sre-triage", pieceJSON("tool", "k", validPin, "clear"))
+		s.h.deps.Publisher = &fakePublisher{err: ErrPublishPrecheckUnavailable}
+		body, _ := json.Marshal(map[string]string{"revisionHash": hash})
+		rec := s.runWith(t, authz.CapPublish, s.h.publish, http.MethodPost,
+			"/v1/workspaces/"+testWorkspace+"/drafts/"+id+"/publish", body, nil, map[string]string{"draftId": id})
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("precheck unavailable: %d %s", rec.Code, rec.Body.String())
+		}
+		if typ := problemType(t, rec); !strings.Contains(typ, "policy-precheck-unavailable") {
+			t.Fatalf("problem type: %s", typ)
+		}
+	})
+
+	t.Run("Core pending parks the draft", func(t *testing.T) {
+		s := newTestStack(t, "author")
+		_, id, hash := createDraft(t, s, "sre-triage", pieceJSON("tool", "k", validPin, "clear"))
+		s.h.deps.Publisher = &fakePublisher{result: PublishResult{Pending: true}}
+		body, _ := json.Marshal(map[string]string{"revisionHash": hash})
+		rec := s.runWith(t, authz.CapPublish, s.h.publish, http.MethodPost,
+			"/v1/workspaces/"+testWorkspace+"/drafts/"+id+"/publish", body, nil, map[string]string{"draftId": id})
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("pending: %d %s", rec.Code, rec.Body.String())
+		}
+		rec = s.runWith(t, authz.CapDraftsRead, s.h.getDraft, http.MethodGet,
+			"/v1/workspaces/"+testWorkspace+"/drafts/"+id, nil, nil, map[string]string{"draftId": id})
+		if decodeBody(t, rec)["status"] != "publishing" {
+			t.Fatalf("draft after pending: %s", rec.Body.String())
+		}
+	})
+}
+
 // Idempotency-Key replays the recorded outcome for an identical body and
 // refuses a key reuse with different bytes.
 func TestPublishIdempotentReplay(t *testing.T) {

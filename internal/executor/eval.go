@@ -72,6 +72,7 @@ func (l *Loop) evalPhase(ctx context.Context, st *drive, row store.RunRow) error
 		}()
 	}
 
+	var feedErr error
 feeding:
 	for ci := range set.Cases {
 		ec := set.Cases[ci]
@@ -87,6 +88,16 @@ feeding:
 				break feeding
 			}
 			if done, err := l.observeCancel(ctx, st); done || err != nil {
+				if err != nil {
+					feedErr = err
+				}
+				break feeding
+			}
+			if gone, err := l.sandboxGone(ctx, row); err != nil {
+				feedErr = err
+				break feeding
+			} else if gone {
+				st.expired.Store(true)
 				break feeding
 			}
 			select {
@@ -98,6 +109,9 @@ feeding:
 	}
 	close(units)
 	wg.Wait()
+	if feedErr != nil {
+		return feedErr
+	}
 
 	row2, err := l.deps.Backend.GetRun(ctx, st.ws, st.id)
 	if err != nil {
@@ -107,6 +121,14 @@ feeding:
 		l.teardown(ctx, st)
 		l.deps.Gateway.ForgetBudget(st.id)
 		return nil
+	}
+	if st.expired.Load() {
+		return l.expireRun(ctx, st, row2, "sandbox expired during evaluation")
+	}
+	if gone, err := l.sandboxGone(ctx, row2); err != nil {
+		return err
+	} else if gone {
+		return l.expireRun(ctx, st, row2, "sandbox expired during evaluation")
 	}
 	_, _, err = l.advance(ctx, row2, runs.StatusFinalizing, "")
 	return err

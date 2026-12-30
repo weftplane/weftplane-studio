@@ -10,10 +10,17 @@ import type {
   Draft,
   DraftBase,
   DraftValues,
+  EvalSet,
+  EvalSetInput,
+  EvalSetVersion,
   PolicyState,
   PublishResponse,
   RevisionBody,
+  Run,
+  RunResult,
+  Transcript,
   Whoami,
+  WorkflowDraft,
 } from "./types.js";
 
 const base = (ws: string) => `/v1/workspaces/${encodeURIComponent(ws)}`;
@@ -153,4 +160,71 @@ export function publishDraft(
     body: { revisionHash },
     idempotencyKey,
   });
+}
+
+export function listEvalSets(ws: string): Promise<{ items: EvalSet[] }> {
+  return api(`${base(ws)}/eval-sets`);
+}
+
+export function createEvalSet(ws: string, body: EvalSetInput): Promise<EvalSetVersion> {
+  return api<EvalSetVersion>(`${base(ws)}/eval-sets`, { method: "POST", body });
+}
+
+export function publishEvalSetVersion(ws: string, setId: string, body: EvalSetInput): Promise<EvalSetVersion> {
+  return api<EvalSetVersion>(`${base(ws)}/eval-sets/${encodeURIComponent(setId)}/versions`, {
+    method: "POST",
+    body,
+  });
+}
+
+export function getEvalSetVersion(ws: string, setId: string, version: number): Promise<EvalSetVersion> {
+  return api<EvalSetVersion>(`${base(ws)}/eval-sets/${encodeURIComponent(setId)}/versions/${version}`);
+}
+
+export function listWorkflows(ws: string): Promise<{ items: WorkflowDraft[] }> {
+  return api(`${base(ws)}/workflows`);
+}
+
+// Accepts JSON or YAML text per design-studio §6.5; the server validates
+// the whole document before storing anything.
+export function validateWorkflowText(ws: string, text: string, contentType: string): Promise<{ valid: boolean }> {
+  return api<{ valid: boolean }>(`${base(ws)}/workflows/validate`, {
+    method: "POST",
+    rawBody: text,
+    rawContentType: contentType,
+  });
+}
+
+export function createWorkflowText(ws: string, text: string, contentType: string): Promise<WorkflowDraft> {
+  return api<WorkflowDraft>(`${base(ws)}/workflows`, {
+    method: "POST",
+    rawBody: text,
+    rawContentType: contentType,
+  });
+}
+
+export function listRuns(ws: string): Promise<{ items: Run[] }> {
+  return api(`${base(ws)}/runs`);
+}
+
+export function getRun(ws: string, runId: string): Promise<Run> {
+  return api<Run>(`${base(ws)}/runs/${encodeURIComponent(runId)}`);
+}
+
+export function listRunResults(ws: string, runId: string): Promise<{ items: RunResult[] }> {
+  return api(`${base(ws)}/runs/${encodeURIComponent(runId)}/results`);
+}
+
+export function getTranscript(ws: string, runId: string, caseId: string): Promise<Transcript> {
+  return api<Transcript>(
+    `${base(ws)}/runs/${encodeURIComponent(runId)}/transcripts/${encodeURIComponent(caseId)}`,
+  );
+}
+
+export function cancelRun(ws: string, runId: string): Promise<Run> {
+  return api<Run>(`${base(ws)}/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST", body: {} });
+}
+
+export function submitRun(ws: string, manifest: unknown): Promise<{ runId: string; status: string }> {
+  return api<{ runId: string; status: string }>(`${base(ws)}/runs`, { method: "POST", body: manifest });
 }

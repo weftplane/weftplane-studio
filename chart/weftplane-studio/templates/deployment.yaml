@@ -81,10 +81,6 @@ spec:
             {{- if .Values.executor.enabled }}
             - name: STUDIO_EXECUTOR_ENABLED
               value: "true"
-            {{- with .Values.executor.evalModel }}
-            - name: STUDIO_EVAL_MODEL
-              value: {{ . | quote }}
-            {{- end }}
             {{- end }}
             - name: STUDIO_JWT_AUDIENCE
               value: {{ .Values.config.jwtAudience | quote }}
@@ -116,6 +112,14 @@ spec:
               value: {{ .Values.config.cookieSecure | quote }}
             - name: STUDIO_PICKUP_ENABLED
               value: {{ .Values.config.pickupEnabled | quote }}
+            - name: STUDIO_RATE_LIMIT_RUN_STARTS
+              value: {{ .Values.config.rateLimitRunStarts | quote }}
+            - name: STUDIO_RATE_LIMIT_WRITES
+              value: {{ .Values.config.rateLimitWrites | quote }}
+            - name: STUDIO_RATE_LIMIT_READS
+              value: {{ .Values.config.rateLimitReads | quote }}
+            - name: STUDIO_RETENTION_DAYS
+              value: {{ .Values.config.retentionDays | quote }}
             {{- with .Values.config.staticDir }}
             - name: STUDIO_STATIC_DIR
               value: {{ . | quote }}

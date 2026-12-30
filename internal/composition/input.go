@@ -90,7 +90,8 @@ type referralPiece struct {
 }
 
 type modelProfileEnvelope struct {
-	Ref *referralPiece `json:"ref"`
+	Ref    *referralPiece  `json:"ref"`
+	Inline json.RawMessage `json:"inline"`
 }
 
 // parsedInput is a validated draft body with its referral pieces kept
@@ -137,6 +138,9 @@ func parseDraftInput(raw []byte) (*parsedInput, error) {
 	if err := validateInstructions(base.Instructions); err != nil {
 		return nil, err
 	}
+	if total := len(base.Tools) + len(base.Skills) + len(base.Prompts) + len(base.SubAgents); total > MaxReferrals {
+		return nil, badInput("referral count %d exceeds maximum of %d across tools, skills, prompts, and subAgents", total, MaxReferrals)
+	}
 
 	in := &parsedInput{Name: *env.Name, Base: env.Base, Values: env.Values, EvalSetRefs: env.EvalSetRefs}
 	for list, entries := range map[string][]json.RawMessage{
@@ -163,7 +167,24 @@ func validateModelProfile(raw json.RawMessage) error {
 	}
 	var mp modelProfileEnvelope
 	if err := json.Unmarshal(raw, &mp); err != nil {
-		return badInput("base.modelProfile must be an object with a ref")
+		return badInput("base.modelProfile must be an object with a ref or inline profile")
+	}
+	hasInline := len(mp.Inline) > 0 && string(mp.Inline) != "null"
+	if mp.Ref != nil && hasInline {
+		return badInput("base.modelProfile must carry either ref or inline, not both")
+	}
+	if hasInline {
+		var inline struct {
+			Provider string `json:"provider"`
+			Model    string `json:"model"`
+		}
+		if err := json.Unmarshal(mp.Inline, &inline); err != nil {
+			return badInput("base.modelProfile.inline must be an object with provider and model")
+		}
+		if strings.TrimSpace(inline.Provider) == "" || strings.TrimSpace(inline.Model) == "" {
+			return badInput("base.modelProfile.inline requires non-empty provider and model")
+		}
+		return nil
 	}
 	if mp.Ref == nil {
 		return badInput("base.modelProfile.ref is required")
@@ -173,6 +194,9 @@ func validateModelProfile(raw json.RawMessage) error {
 	}
 	if strings.TrimSpace(mp.Ref.Name) == "" {
 		return badInput("base.modelProfile.ref.name is required")
+	}
+	if !validReferralName(mp.Ref.Name) {
+		return badInput("base.modelProfile.ref.name %q is invalid: must be 3-63 characters matching [a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", mp.Ref.Name)
 	}
 	if !digestShape.MatchString(mp.Ref.Digest) {
 		return pinInvalid("model profile referral must pin a sha256 digest", mp.Ref.Kind, mp.Ref.Name, mp.Ref.Digest)
@@ -184,20 +208,51 @@ func validateInstructions(raw json.RawMessage) error {
 	if len(raw) == 0 {
 		return badInput("base.instructions is required")
 	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		return badInput("base.instructions must be an object")
+	var obj struct {
+		Inline json.RawMessage `json:"inline"`
+		Ref    json.RawMessage `json:"ref"`
 	}
-	if inline, ok := obj["inline"]; ok && len(inline) > 0 {
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return badInput("base.instructions must be an object with inline text or a prompt ref")
+	}
+	hasInline := len(obj.Inline) > 0 && string(obj.Inline) != "null"
+	hasRef := len(obj.Ref) > 0 && string(obj.Ref) != "null"
+	if hasInline && hasRef {
+		return badInput("base.instructions must carry either inline or ref, not both")
+	}
+	if hasInline {
 		var s string
-		if json.Unmarshal(inline, &s) != nil {
+		if json.Unmarshal(obj.Inline, &s) != nil {
 			return badInput("base.instructions.inline must be a string")
 		}
+		return nil
+	}
+	if !hasRef {
+		return badInput("base.instructions.ref or inline is required")
+	}
+	var ref referralPiece
+	if err := json.Unmarshal(obj.Ref, &ref); err != nil {
+		return badInput("base.instructions.ref must be an object with kind, name, and digest")
+	}
+	if ref.Kind != kindPrompt {
+		return badInput("base.instructions.ref.kind must be %q", kindPrompt)
+	}
+	if strings.TrimSpace(ref.Name) == "" {
+		return badInput("base.instructions.ref.name is required")
+	}
+	if !validReferralName(ref.Name) {
+		return badInput("base.instructions.ref.name %q is invalid: must be 3-63 characters matching [a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", ref.Name)
+	}
+	if !digestShape.MatchString(ref.Digest) {
+		return pinInvalid("instructions referral must pin a sha256 digest", ref.Kind, ref.Name, ref.Digest)
 	}
 	return nil
 }
 
 func validatePiece(list string, index int, raw json.RawMessage, in *parsedInput) error {
+	if len(in.Pieces) >= MaxReferrals {
+		return badInput("referral count exceeds maximum of %d across tools, skills, prompts, and subAgents", MaxReferrals)
+	}
 	var p referralPiece
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return badInput("%s[%d] is malformed", list, index)
@@ -210,6 +265,13 @@ func validatePiece(list string, index int, raw json.RawMessage, in *parsedInput)
 	}
 	if strings.TrimSpace(p.Name) == "" {
 		return badInput("%s[%d].name is required", list, index)
+	}
+	if p.Kind == kindTool {
+		if containsControlChar(p.Name) {
+			return badInput("%s[%d].name contains a control character", list, index)
+		}
+	} else if !validReferralName(p.Name) {
+		return badInput("%s[%d].name %q is invalid: must be 3-63 characters matching [a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", list, index, p.Name)
 	}
 	if !policyStates[p.PolicyState] {
 		return badInput("%s[%d].policy_state must be clear or pending", list, index)

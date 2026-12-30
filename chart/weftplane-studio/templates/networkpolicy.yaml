@@ -3,10 +3,17 @@ from the release namespace (+ allowedPeerNamespaces) and the ops port
 for the kubelet probes, scoped to networkPolicy.probeCIDR (probes
 originate on the node, outside every namespaceSelector). Egress is
 cluster DNS, the platform services studio is a client of (Core C1,
-Gateway C8, Lens ingest), and the Postgres backend. Core/Gateway/Lens
-are matched by pod label rather than a port list: their surfaces are
+Gateway C8, Lens ingest), SandboxRun eval/invoke endpoints, and the
+Postgres backend. Core/Gateway/Lens
+are matched by pod label in the release namespace plus
+networkPolicy.platformNamespaces (ANDed namespace + pod selectors, one
+peer per namespace) rather than a port list: their surfaces are
 multi-leg and pod-port lists rot (post-DNAT matching surfaces the
-backing pod's port, not 443). The database egress is port-pinned to
+backing pod's port, not 443). Set platformNamespaces when those
+services run in other namespaces. SandboxRun namespaces are matched by
+the Operator's weftplane.io/sandbox=true namespace label on TCP 8080:
+the in-sandbox Service port 80 DNATs to adapter container port 8080, so
+the post-DNAT policy sees 8080. The database egress is port-pinned to
 networkPolicy.databaseCIDR — pin the CIDR per cluster in production. */}}
 {{- if .Values.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
@@ -46,20 +53,53 @@ spec:
           port: {{ .Values.opsPort }}
   egress:
     {{- /* Platform services studio calls directly (C1 Core, C8 Gateway,
-    C9 lens-ingest). Pod-scoped, any port: the peers are authenticated
-    platform services and their port sets change with their own charts. */}}
+    C9 lens-ingest). Pod-scoped, any port, in the release namespace and
+    any platformNamespaces: namespaceSelector and podSelector in one
+    peer are ANDed; one peer per namespace keeps matchLabels exact. */}}
+    {{- $platformNamespaces := list .Release.Namespace }}
+    {{- range .Values.networkPolicy.platformNamespaces }}
+      {{- if and . (ne . $.Release.Namespace) }}
+        {{- $platformNamespaces = append $platformNamespaces . }}
+      {{- end }}
+    {{- end }}
+    {{- $platformNamespaces = $platformNamespaces | uniq }}
     - to:
-        - podSelector:
+        {{- range $platformNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+          podSelector:
             matchLabels:
               app.kubernetes.io/name: weftplane-core
+        {{- end }}
     - to:
-        - podSelector:
+        {{- range $platformNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+          podSelector:
             matchLabels:
               app.kubernetes.io/name: weftplane-gateway
+        {{- end }}
     - to:
-        - podSelector:
+        {{- range $platformNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+          podSelector:
             matchLabels:
               app.kubernetes.io/name: weftplane-lens
+        {{- end }}
+    {{- /* SandboxRun eval/invoke: Operator labels wp-sbx-* namespaces
+    weftplane.io/sandbox=true; the Service port 80 DNATs to container
+    port 8080, which is what egress policy matches post-DNAT. */}}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              weftplane.io/sandbox: "true"
+      ports:
+        - protocol: TCP
+          port: 8080
     - to:
         - namespaceSelector:
             matchLabels:

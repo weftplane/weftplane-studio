@@ -11,8 +11,8 @@ import (
 // submissions differing only in member order or whitespace address the
 // same revision (design-studio.md §3.3).
 func TestRevisionHashStableAcrossMemberOrder(t *testing.T) {
-	a := []byte(`{"name":"sre","base":{"modelProfile":{"ref":{"kind":"prompt","name":"p","digest":"` + validPin + `"}},"instructions":{"inline":"x"},"tools":[` + pieceJSON("tool", "t", validPin, "clear") + `]},"values":{"logLevel":"plain:info"}}`)
-	b := []byte(`{ "values" : { "logLevel" : "plain:info" } , "base" : { "tools" : [ ` + pieceJSON("tool", "t", validPin, "clear") + ` ] , "instructions" : { "inline" : "x" } , "modelProfile" : { "ref" : { "digest" : "` + validPin + `", "name" : "p", "kind" : "prompt" } } } , "name" : "sre" }`)
+	a := []byte(`{"name":"sre","base":{"modelProfile":{"ref":{"kind":"prompt","name":"profile","digest":"` + validPin + `"}},"instructions":{"inline":"x"},"tools":[` + pieceJSON("tool", "t", validPin, "clear") + `]},"values":{"logLevel":"plain:info"}}`)
+	b := []byte(`{ "values" : { "logLevel" : "plain:info" } , "base" : { "tools" : [ ` + pieceJSON("tool", "t", validPin, "clear") + ` ] , "instructions" : { "inline" : "x" } , "modelProfile" : { "ref" : { "digest" : "` + validPin + `", "name" : "profile", "kind" : "prompt" } } } , "name" : "sre" }`)
 
 	ina, err := parseDraftInput(a)
 	if err != nil {
@@ -43,8 +43,8 @@ func TestRevisionHashStableAcrossMemberOrder(t *testing.T) {
 }
 
 func TestRevisionHashDiffersOnContentChange(t *testing.T) {
-	a := []byte(`{"name":"sre","base":{"modelProfile":{"ref":{"kind":"prompt","name":"p","digest":"` + validPin + `"}},"instructions":{"inline":"x"}}}`)
-	b := []byte(`{"name":"sre","base":{"modelProfile":{"ref":{"kind":"prompt","name":"p","digest":"` + validPin + `"}},"instructions":{"inline":"y"}}}`)
+	a := []byte(`{"name":"sre","base":{"modelProfile":{"ref":{"kind":"prompt","name":"profile","digest":"` + validPin + `"}},"instructions":{"inline":"x"}}}`)
+	b := []byte(`{"name":"sre","base":{"modelProfile":{"ref":{"kind":"prompt","name":"profile","digest":"` + validPin + `"}},"instructions":{"inline":"y"}}}`)
 	ba, err := buildBody(t, a)
 	if err != nil {
 		t.Fatalf("a: %v", err)

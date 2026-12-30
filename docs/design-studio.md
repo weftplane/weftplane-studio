@@ -5,8 +5,8 @@
 | Field | Value |
 |---|---|
 | Document | `design-studio.md` |
-| Status | Draft v0.1 (2026-11-17) — awaiting cross-doc consistency pass |
-| Scope | Agent composition from catalog pieces (digest-pinned drafts), eval sets/graders/scoring, sandbox test runs via Gateway (C8), the AgentWorkflow specification (implementation post-GA), the Studio REST API |
+| Status | v1.0 (2026-12-28) — shipped baseline; reconciled to the implementation; supersedes Draft v0.1 (2026-11-17) |
+| Scope | Agent composition from catalog pieces (digest-pinned drafts), eval sets/graders/scoring, sandbox test runs with in-sandbox eval invocation (C8 for leases/judge), the AgentWorkflow specification (implementation post-GA), the Studio REST API |
 | Parent | `design-platform.md` (Approved v1.0 + security amendments S1.1–S4.6, 2026-11-16) |
 | Contract ownership | Studio REST API (§7) — proposed **C13**; ratification by `design-platform.md` §9 tracked as OQ-studio-01 |
 | Siblings | `design-core.md`, `design-registry.md`, `design-operator.md`, `design-gate.md`, `design-gateway.md`, `design-lens.md` (`design-console.md` not yet on disk — OQ-studio-06) |
@@ -65,7 +65,7 @@ Studio ships two artifacts from one repo (`weftplane-studio`, Phase 1 stub — `
 
 | Component | Responsibility | Notes |
 |---|---|---|
-| `studio-api` | Draft/eval-set/run REST API (§7), pin validation, revision store, run orchestration, redaction, transcript storage, publish handoff | Go 1.25 (D-1), stateless Deployment; state in the `studio` Postgres schema (§2.4) |
+| `studio-api` | Draft/eval-set/run REST API (§7), pin validation, revision store, run orchestration, redaction, transcript storage, publish handoff | Go 1.27.5 (D-1; `go.mod`), stateless Deployment; state in the `studio` Postgres schema (§2.4) |
 | `studio-ui` | Composition UI, catalog browsers (per artifact kind), eval-set editors, run dashboards, workflow YAML editor | TypeScript + React, Vite build, design tokens from `weftplane-console` (D-1); served by `studio-api` as static assets |
 
 ```
@@ -147,7 +147,7 @@ Composition is **assembly of pinned references, not free-text authoring of depen
 | Field | Type | Notes |
 |---|---|---|
 | `id`, `workspace_id`, `project_id` | uuid | Workspace-scoped; RBAC per §7.3 |
-| `name` | string | Draft name; becomes the artifact name at publish (uniqueness enforced by Registry at that point, not before) |
+| `name` | string | Draft name; becomes the artifact name at publish and must satisfy the C3 artifact-name grammar `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$` with length 3–63; invalid names fail publish with `409 studio-not-publishable` naming the name (uniqueness enforced by Registry at that point, not before) |
 | `base` | AgentDefinition JSON | `modelProfile` + `instructions` (inline text or prompt-ref); instructions text is draft-local, hashed at finalize (S-reg-2.9 `instructionsDigest`) |
 | `pieces[]` | resolved referrals | Every entry: `{kind: tool\|mcp\|skill\|prompt\|subAgent, name, digest, resolved_at, policy_state, source_referral}` — the `design-registry.md` §5.1 referral schema with `version` replaced by the **resolved digest** |
 | `values` | plain-data only | Draft-local `AgentRelease.values` candidates; `secretKeyRef` entries are carried as *references* only — Studio never resolves them, and D10 bars secret material from the draft body |
@@ -171,23 +171,121 @@ Every save creates a new **immutable revision**: `revision = (n, sha256(canonica
 
 - **Provenance:** a run record cites `draft_revision = sha256:…` exactly, so any historical result is reproducible against the exact bytes that ran (§4.6).
 - **Optimistic concurrency:** writes carry `If-Match: <revision-hash>`; a stale base yields `studio-draft-conflict` (409). Last-writer-wins *per revision*, never silent merge.
-- **Telemetry identity pre-publish:** an unpublished revision's content hash *is* its `weftplane.release.digest` in C9 attributes (§4.6, D-studio-11) — no anonymous eval traces.
+- **Publish compilation:** at publish time Studio compiles the stored revision envelope (`schemaVersion`, `name`, `base`, `values`, `pieces`) into an inline C3 agent artifact (§3.4); the revision content hash is carried as `studio.revision-hash` in the descriptor annotations and never substitutes for the immutable revision identity.
+- **Telemetry identity pre-publish:** an unpublished revision's content hash is its `weftplane.release.digest` in C9 attributes (§4.6, D-studio-11) — no anonymous eval traces. Shipped carrier (2026-12-28): the executor passes the candidate ref (`draftRevision` content hash for unpublished drafts, `releaseDigest` for published candidates) to `sandbox.Input.ReleaseDigest`; `Compose` validates `^sha256:[a-f0-9]{64}$` and emits `metadata.annotations["weftplane.release.digest"]` alongside `weftplane.io/sandbox=true`. Core accepts `weftplane.release.digest` in its strict SandboxRun annotation allowlist with `^sha256:[a-f0-9]{64}$` validation, and the Operator materializer projects it to the pod annotation and `WP_RELEASE_DIGEST` env.
 
 ### 3.4 Publish handoff (no Studio bypass of Gate)
 
 ```
 studio-api                     Core (C1)                          Registry ∥ Gate
    │ POST /v1/workspaces/{ws}/   │                                   │
-   │  drafts/{id}/publish        │ 1 validate principal + author role (RBAC §7.3)
-   │  (revision hash,            │ 2 forward publish: Registry validate ∥ Gate pre-check
-   │   Idempotency-Key)          │    (design-core.md §6.3–§6.4; unavailable pre-check
-   │                             │    → policy-pending per S-core-1.1)
-   │                             │ 3 commit → artifact.published event (C11)
-   │◀── 201 {releaseDigest} ─────┤                                   │
-   │ draft.status = published    │                                   │
+   │  drafts/{id}/publish        │ 1 validate principal + publish role (RBAC §7.3)
+   │  {revisionHash, version?}   │ 2 re-validate pins + artifact name;
+   │  + Idempotency-Key          │   compile inline C3 artifact
+   │                             │ 3 POST /v1/workspaces/{ws}/publishes
+   │                             │   {type:"agent", artifact:{name,version,
+   │                             │    descriptor,layers}, labels}
+   │                             │   Core stages in Registry, runs Gate pre-check,
+   │                             │   and commits synchronously
+   │                             │   (pre-check unavailable → 201 with
+   │                             │    policyPending=true, policyState="pending";
+   │                             │    fail-closed unavailable → 503)
+   │                             │ 4 commit event → artifact.published (C11)
+   │◀── 201 {releaseDigest,       │
+   │     policyPending?}          │
+   │  409 studio-not-publishable  │◀── 422 policy-denied {ruleIds}
+   │                             │    422 validation-failed
+   │                             │    409 conflict
+   │  403 studio-forbidden       │◀── 403/401 forbidden
+   │  503 policy-precheck-unavailable / studio-publish-unavailable
+   │ draft.status = published    │
+   │ published_digest=<digest>
 ```
 
-Studio performs **no Registry writes and no Gate calls of its own**; it is a C1 client like the CLI. Publish re-validates every pin (§3.2) — a piece tombstoned since composition fails the publish with the offending piece named. The resulting release digest is written back onto the draft; from then on runs may cite `releaseDigest` instead of `draft_revision`. The composed bundle passes the same Gate baseline (`gate.baseline.digest-pinned`, `publish-committed`, `not-tombstoned`, …) as any CLI publish — Studio confers **zero** policy exemptions (D-studio-04).
+Studio's publish request body is `{revisionHash}` plus optional `version`.
+`version` must be Semantic Versioning 2.0.0 without a leading `v`; when
+omitted it defaults to `0.1.<revision>` (for example revision 3 becomes
+`0.1.3`). An invalid version is `422 invalid-input`. The artifact name is the
+stored revision envelope's `name` and must satisfy the C3 artifact-name
+grammar `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$` with length 3–63; an invalid
+name fails with `409 studio-not-publishable` naming the name. Studio rejects
+both before any Core handoff.
+
+Studio compiles the stored revision envelope
+(`schemaVersion`, `name`, `base`, `values`, `pieces`) into one inline C3
+agent artifact in `internal/composition/artifact.go`: a strict agent
+descriptor (no unknown fields; labels omitted unless set) with
+`schemaVersion: 1`, `type: "agent"`, and `spec` carrying `name`, `version`,
+optional `description` (the prompt artifact description only when
+`modelProfile` is a prompt ref), optional `model.providers` (the inline
+provider for an inline `modelProfile`, else the fetched prompt artifact's
+`modelHints.providers` when non-empty), `references`, `instructionsDigest`,
+and annotations `studio.workspace`, `studio.draft`, `studio.revision`, and
+`studio.revision-hash`. Base referral lists map to `references` buckets in
+order, omitting empty buckets: `tools` kind `tool` becomes
+`references.tools {kind,name}` with no digest (tools never carry digests),
+`mcp` inside `tools` moves to `references.mcp {kind,name,digest}`, and
+`skills`/`prompts`/`subAgents` become `references.skills` / `prompts` /
+`subAgents`; every non-tool entry must pin a valid `sha256:[a-f0-9]{64}`
+digest (the `sha256:external` sentinel is rejected for non-tools). Non-tool
+referral names and prompt refs must satisfy the same 3–63-character lowercase
+`[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?` grammar; tool names must not contain
+control characters. The build enforces Registry's hard caps before handoff:
+at most 100 referrals across all buckets, descriptor JSON ≤ 1 MiB, and
+instructions ≤ 256 KiB, failing `409 studio-not-publishable`; draft input
+rejects invalid names and over-limit referral counts as `400 invalid-input`.
+Inline
+instructions are passed through as-is (possibly empty); prompt refs are
+resolved through the `PromptResolver` seam wired to Core's prompt-artifact
+lookup. Instructions resolve to the single template body when the prompt ref
+has exactly one template, otherwise the publish is refused. The instructions
+layer uses media type
+`application/vnd.weftplane.agent.instructions.v1+markdown` with
+`contentBase64` of the instruction bytes, and `instructionsDigest` is
+`sha256:<hex>` over those same bytes. Missing or invalid prompt digests,
+tombstoned/unresolvable prompt artifacts, template-count mismatches, and
+invalid names are `409 studio-not-publishable` naming the offending piece;
+an unwired resolver or transport/unavailable fetch is `503
+studio-publish-unavailable`.
+
+`internal/coreclient/publish.go` posts `{type: "agent", artifact: {name,
+version, descriptor, layers}, labels}` to Core's
+`POST /v1/workspaces/{ws}/publishes` with the caller's `Idempotency-Key`
+(default key includes the effective version) and does not send a
+`stagingRef`. Core mediates Registry staging and commit; Studio performs
+**no Registry writes and no Gate calls of its own** — it is a C1 client like
+the CLI. Core commits synchronously: on `201`/any `2xx` Studio decodes
+`releaseDigest` (falling back to `digest`) and validates it as
+`^sha256:[a-f0-9]{64}$`, and decodes `policyPending` and `policyState`.
+`policyPending: true` (`policyState: "pending"`) means the release is
+committed while Gate's pre-check remains pending: Studio still writes
+`published_digest`, records the clear verdict, and returns
+`201 {outcome: "published", revision, releaseDigest, policyPending: true}`.
+A `202` is only a defensive pending case and parks the draft in `publishing`
+with `202 {status: "pending"}`. Studio stores the Core release digest in
+`published_digest` and the revision content hash in
+`published_revision_hash` (migration 0011).
+
+Core error mapping: `422 policy-denied` (with `ruleIds`) and `422
+validation-failed` both become `409 studio-not-publishable` (policy rule IDs
+preserved when present); `409 conflict` becomes `409 studio-not-publishable`
+with Core's detail; `403`/`401` becomes `403 studio-forbidden`; a `404`
+problem body becomes `409 studio-not-publishable`, while a non-problem `404`
+(route not mounted) is `503 studio-publish-unavailable`; `503
+policy-precheck-unavailable` becomes `503 policy-precheck-unavailable`
+(retryable, workspace fail-closed); any other `503` or transport failure is
+`503 studio-publish-unavailable`.
+
+Publish re-validates every pin (§3.2) — a piece tombstoned since
+composition fails the publish with the offending piece named. When Core
+returns a release digest it is written back onto the draft; from then on
+runs may cite `releaseDigest` instead of `draft_revision`. The composed
+bundle passes the same Gate baseline (`gate.baseline.digest-pinned`,
+`publish-committed`, `not-tombstoned`, …) as any CLI publish — Studio
+confers **zero** policy exemptions (D-studio-04). When no Core publisher is
+wired (dev posture without a policy client), Studio falls back to a local
+per-piece policy check through Core's `/v1/resolve` proxy and records no
+Core release digest.
 
 ### 3.5 UI surface (brief)
 
@@ -294,8 +392,23 @@ For each case: `studio-api` opens a fresh session against the candidate's in-san
 
 The candidate agent in the sandbox emits ordinary OTel spans (`agent.run`, `llm.call`, `tool.call` — `design-lens.md` §5.1) through `lens-ingest`, stamped with the ingestion-schema-v1 required attributes. Two identity rules make eval-vs-production comparison sound:
 
-- **Pre-publish identity:** an unpublished draft revision runs under `weftplane.release.digest = <revision content hash>` (D-studio-11) — the same `sha256:…` shape Lens requires, never a placeholder.
+- **Pre-publish identity:** the design target is an unpublished draft revision
+  runs under `weftplane.release.digest = <revision content hash>` (D-studio-11)
+  — the same `sha256:…` shape Lens requires, never a placeholder.
 - **Sandbox marking:** `weftplane.sandbox.run_id = {runId}` on every sandbox span, so Lens queries can include or exclude eval traffic and Studio's comparison views can pull the candidate's production-telemetry window via Core's C9 proxy.
+
+**Shipped carrier (2026-12-28):** Studio composes every sandbox `SandboxRun`
+with `metadata.annotations["weftplane.release.digest"]` alongside
+`weftplane.io/sandbox=true`. `internal/executor/lifecycle.go` passes the
+candidate ref — `draftRevision` content hash before publish, `releaseDigest`
+after — as `sandbox.Input.ReleaseDigest`; `internal/sandbox/compose.go`
+validates `^sha256:[a-f0-9]{64}$` and rejects anything else. `spec.definitionDigest`
+remains the canonical flat-spec definition digest (the Operator re-hashes
+`spec.definition` against it), while the annotation carries the C9 identity.
+Core accepts `weftplane.release.digest` in its strict SandboxRun annotation
+allowlist with `^sha256:[a-f0-9]{64}$` validation, and the Operator
+materializer projects it to the pod annotation and `WP_RELEASE_DIGEST` env.
+`weftplane.sandbox.run_id` already rides the run-id markings in §5.7.
 
 ### 4.7 Redaction of eval data (S2.11)
 
@@ -320,7 +433,7 @@ Postgres; UUIDv7 ids (`design-core.md` §4 convention); JSONB where shape is ope
 | `transcripts` | run_id, case_id, seq, role, body_redacted text, char_count, truncated bool, redaction_ruleset int | Written only when `storeTranscripts`; **no raw body column exists** (S2.11 — nothing to leak) |
 | `studio.events` | ts, request_id, actor, kind, payload jsonb | Append-only, operational (§8.4) — not audit |
 
-Retention: transcripts and run results follow the workspace's eval-retention setting (default 90 days; chart-bounded) — Studio data is authoring context, not records of record; the durable audit trail is Core's (§8.4). A purge of a workspace's Studio data rides Core's delete workflow as a Studio-executed job (pattern of `design-lens.md` §5.7), never a raw cross-schema delete.
+Retention: transcripts and run results follow the workspace's eval-retention setting (default 90 days, configurable via `STUDIO_RETENTION_DAYS` / `config.retentionDays`, bounded to 1–365 days by the chart and `config.MaxRetentionDays`) — Studio data is authoring context, not records of record; the durable audit trail is Core's (§8.4). A purge of a workspace's Studio data rides Core's delete workflow as a Studio-executed job (pattern of `design-lens.md` §5.7), never a raw cross-schema delete. The shipped retention job (`internal/store/retention.go`) runs at boot and hourly, deleting `run_results` and `transcripts` for runs whose `coalesce(ended_at, created_at)` is older than the cutoff; each sweep is bounded by a two-minute context timeout.
 
 ## 5. Sandbox test runs
 
@@ -328,7 +441,11 @@ A sandbox is an **ephemeral namespace purpose-built for one run**: it contains t
 
 ### 5.1 The SandboxRun CR (proposed — adoption is OQ-studio-02)
 
-Studio defines the shape; the Operator owns reconciliation. Filed as a proposed §4.9 of `design-operator.md` (agents.weftplane.io/v1alpha1):
+Studio defines the shape; the Operator owns reconciliation. The shipped CR
+contract is `agents.weftplane.io/v1alpha1`
+(`internal/sandbox/sandbox.go:27`); the v1beta1 promotion is deferred pending
+Core/Operator's CRD contract change, and Studio does not switch CR versions
+unilaterally. Filed as a proposed §4.9 of `design-operator.md`:
 
 ```yaml
 apiVersion: agents.weftplane.io/v1alpha1
@@ -337,6 +454,7 @@ metadata:
   name: sbx-8f3ac2                    # namespace: weftplane-system (CR); ns is created by the controller
   annotations:
     weftplane.io/sandbox: "true"
+    weftplane.release.digest: sha256:…  # candidate ref (draft revision hash or release digest; C9)
 spec:
   workspace: acme
   project: sre-assistant
@@ -368,7 +486,8 @@ studio-api            Core                Operator (controller)          sandbox
    │ 2 exchange sa/studio → run lease (aud wp:sbx:{runId}, ≤15 min, S3.2)         ────────────────▶
    │ 3 request sandbox via Core (OQ-studio-03) ─▶ SandboxRun CR (+ lease Secret via Core SA)
    │                             │ 4 create ns wp-sbx-{runId}; ResourceQuota + LimitRange;
-   │                             │   NetworkPolicies (egress allowlist, ingress studio-api only);
+   │                             │   NetworkPolicies (egress allowlist, eval ingress only from
+   │                             │    Studio pods labeled weftplane.io/studio=true);
    │                             │   materialize agent (custom-adapter Deployment from definition);
    │                             │   automountServiceAccountToken: false
    │                             │ 5 Provisioned → Ready conditions
@@ -389,7 +508,7 @@ State machine (Studio-side run record): `queued → provisioning → running →
 | No K8s API, no identity | `automountServiceAccountToken: false` on every sandbox pod; the namespace gets **no** RoleBindings at all. A compromised sandbox agent has no cluster credentials to abuse |
 | No secrets beyond the lease | Sanctioned namespace Secrets are exactly two: the single `wp-sbx-{runId}-lease` Secret — the run-scoped Gateway token, a ≤15-min credential, **not** a provider key (D10: keys stay in Gateway) — and, only when `telemetry.ingest: true`, a run-scoped `*-ingest` token Secret (`wp-sbx-{runId}-ingest`: Lens per-cluster token class, scoped to this runId, TTL = run TTL, revoked at teardown), injected by the Operator. Both are run-scoped and revoked at teardown, so the §7 surface is unchanged *(security pass-6 S-stu-3.1, 2026-11-17)* |
 | Resource containment | ResourceQuota + LimitRange per §5.1; workspace-level concurrency cap (§5.6) |
-| Ingress containment | The eval endpoint is the only ingress, allowed **only** from `studio-api` pods (label selector). No NodePort/LoadBalancer on sandbox Services |
+| Ingress containment | The eval endpoint is the only ingress, allowed **only** from Studio pods labeled `weftplane.io/studio: "true"` in any namespace (Operator NetworkPolicy uses `namespaceSelector: {}` plus that pod selector). No NodePort/LoadBalancer on sandbox Services. Studio's chart NetworkPolicy egress admits namespaces labeled `weftplane.io/sandbox: "true"` on TCP 8080 (Service port 80 DNATs to container port 8080) for eval/invoke calls |
 | Policy still applies | Sandbox materialization passes Gate admission under a **sandbox context**: baseline rules (digest-pinned, not-tombstoned) enforced; approval workflows skipped because the workload is ephemeral and non-production (context keyed on the `weftplane.io/sandbox` annotation — OQ-studio-10). Studio grants no exemptions it does not own |
 
 ### 5.4 Why Studio drives the eval (D-studio-06)
@@ -430,7 +549,7 @@ spec:
     - to: [{ namespaceSelector: { matchLabels: { weftplane.io/lens-ingest: "true" } } }]
       # when spec.telemetry.ingest — else omitted; NO IP blocks, no DNS wildcards
   ingress:
-    - from: [{ namespaceSelector: { matchLabels: { weftplane.io/studio: "true" } } }]
+    - from: [{ namespaceSelector: {}, podSelector: { matchLabels: { weftplane.io/studio: "true" } } }]
 ---
 apiVersion: v1
 kind: ResourceQuota
@@ -444,7 +563,7 @@ Plus: the agent Deployment (custom adapter, `automountServiceAccountToken: false
 
 > **Status: finalized spec, explicitly no implementation in Phase 7.** `design-operator.md` §4.8 specifies AgentWorkflow as *inert-but-present*: CRs validate, no controller reconciles, and any future controller requires the `workflow-ack` annotation before acting. This section finalizes what that future controller must implement. Per `plan-platform.md` Phase 7, "implementation post-GA" is a scope commitment, not a deferral of design. Studio's alpha interaction is authoring and validation only (§6.5).
 
-### 6.1 CRD (v1beta1 sketch, finalizing §4.8)
+### 6.1 CRD (v1beta1 proposed; shipped Operator CR is v1alpha1 — promotion deferred)
 
 ```yaml
 apiVersion: agents.weftplane.io/v1beta1
@@ -541,13 +660,13 @@ The Studio API is the proposed **C13** (OQ-studio-01 — `design-platform.md` §
 | `GET/PATCH/DELETE /workspaces/{ws}/drafts/{id}` | Draft lifecycle (PATCH is revision-forking, §3.3) | author |
 | `POST /workspaces/{ws}/drafts/{id}/revisions` | Save new revision (validates pins §3.2) | author |
 | `GET /workspaces/{ws}/drafts/{id}/revisions[?cursor]` | Revision history (content hashes) | viewer |
-| `POST /workspaces/{ws}/drafts/{id}/publish` | Core-mediated publish (§3.4); `202` + status while Gate pre-check pending | publisher |
+| `POST /workspaces/{ws}/drafts/{id}/publish` | Core-mediated inline artifact publish (§3.4); optional `version` (default `0.1.<revision>`), `201` with `policyPending` when committed before Gate finishes; `202` defensive pending only | publisher |
 | `POST/GET /workspaces/{ws}/eval-sets` · `POST …/eval-sets/{id}/versions` | Eval set authoring; version publish (immutable) | author |
 | `GET …/eval-sets/{id}/versions/{v}` | Fetch a frozen version | viewer |
 | `POST /workspaces/{ws}/runs` | Submit run manifest (§4.4) → `202 {runId}` | author |
 | `GET /workspaces/{ws}/runs/{id}` | Status, progress, aggregate score, CR conditions relayed | viewer |
 | `GET …/runs/{id}/results[?cursor]` | Per-case results | viewer |
-| `GET …/runs/{id}/transcripts/{caseId}` | Redacted transcript (§4.7) | author |
+| `GET …/runs/{id}/transcripts/{caseId}` | Redacted transcript (§4.7) | `transcripts:read` |
 | `POST …/runs/{id}/compare` `{baselineRunId}` | Delta report (§4.3) | viewer |
 | `POST …/runs/{id}/cancel` | Cancel + immediate teardown request | author |
 | `POST/GET /workspaces/{ws}/workflows` · `POST …/workflows/validate` | Workflow authoring + validation (§6.5; no execution) | author |
@@ -568,7 +687,7 @@ Server-side enforcement (§7.1); the **`author`** role row is proposed to `desig
 
 ### 7.4 Errors and limits
 
-Problem types (`https://weftplane.io/problems/studio/…`): `studio-pin-invalid` (422), `studio-draft-conflict` (409), `studio-eval-set-immutable` (409), `studio-not-publishable` (409, names the failing piece), `studio-run-limit` (429, concurrent-sandbox cap), `studio-budget-exhausted` (409, terminal run state — the run itself failed, the API is fine), `studio-forbidden` (403), `studio-manifest-invalid` (422, field-level details). Rate limits at the API edge per S2.10 (RFC 9457 `429` with `Retry-After`): per-principal run starts 10/min, writes 60/min, reads 300/min. Downstream budgets the caller cannot inflate: Gateway token exchange 30 req/min (§5.5 stays under it by construction), Core rate limits apply to the proxied calls as for any C1 client.
+Problem types (slug rendered under `https://weftplane.io/problems/`, e.g. `studio-pin-invalid` → `https://weftplane.io/problems/studio-pin-invalid`): `studio-pin-invalid` (422), `studio-draft-conflict` (409), `studio-eval-set-immutable` (409), `studio-not-publishable` (409, names the failing piece; also maps Core `422 policy-denied` with `ruleIds`, `422 validation-failed`, `409 conflict`, and problem-shaped `404`), `studio-run-limit` (429, concurrent-sandbox cap), `studio-rate-limit` (429, per-principal edge budget), `studio-budget-exhausted` (409, terminal run state — the run itself failed, the API is fine), `studio-forbidden` (403, including Core `401`/`403`), `studio-manifest-invalid` (422, field-level details), `policy-precheck-unavailable` (503 retryable when publish is fail-closed), `studio-publish-unavailable` (503 when the Core publish handoff or prompt resolution is unavailable). Publish request validation failures such as an invalid `version` are `422 invalid-input`. Rate limits at the API edge per S2.10 (RFC 9457 `429` with `Retry-After`): per-principal run starts 10/min, writes 60/min, reads 300/min; the alpha limiter is a fixed-window in-memory limiter per replica (not shared across replicas). Downstream budgets the caller cannot inflate: Gateway token exchange 30 req/min (§5.5 stays under it by construction), Core rate limits apply to the proxied calls as for any C1 client.
 
 ## 8. Security considerations
 
@@ -587,7 +706,7 @@ Inherited from `design-platform.md` §4: management plane trusted, tenants untru
 | Prompt injection via fixtures | Malicious eval case steering the grader/judge or exfiltrating data | Fixtures are data: graders receive case content as parameterized inputs, judge rubrics are author-controlled, judge outputs are scores (not executed). `sensitive`-class handling (§4.7) limits what a hostile fixture can reach; the sandbox has nothing to exfiltrate to |
 | Malicious catalog piece | Draft includes a pending/uncurated skill or MCP server | Digest pinning + `policy_state` surfacing (§3.2); sandbox isolation is the containment (no creds, no egress, hard TTL); publish-time Gate rules apply unchanged (§3.4) |
 | Cross-tenant access | Workspace A reads B's drafts/runs/transcripts | Workspace scoping on every query path, deny-by-default (S2.9), server-side RBAC (§7.1); transcripts additionally role-gated (§7.3) |
-| Sensitive fixture exposure | `dataClass: sensitive` content over-read | Run-time ack flag enforced server-side; redaction at rest (§4.7); transcript endpoint author-gated; S4.1 disk encryption as baseline |
+| Sensitive fixture exposure | `dataClass: sensitive` content over-read | Run-time ack flag enforced server-side; redaction at rest (§4.7); transcript endpoint gated by `transcripts:read`; S4.1 disk encryption as baseline |
 | Draft/result tampering | Silent edits falsifying comparisons | Immutable content-addressed revisions (§3.3); manifests stored verbatim (§4.4); publish and run lifecycle audited by Core's chains (§8.4) |
 | UI token theft | XSS siphoning sessions | Strict CSP, no localStorage tokens (in-memory only, Core refresh), no tokens in URLs; session rules mirror Console (OQ-studio-06) |
 
@@ -611,9 +730,9 @@ Studio consumes only digest-pinned OCI artifacts (§3.2); its own images are mul
 
 | Layer | Approach |
 |---|---|
-| Unit | Pin validation (floating tag / sentinel / tombstoned matrices); canonical-JSON revision hashing stability; manifest validation field matrix; grader verdicts (exact/regex/schema/numeric/tool-sequence) against golden cases; DAG validation (cycles, dangling refs, timeout ordering); lease/budget bookkeeping |
-| Contract | OpenAPI-generated suite (C13 proposal); **C8 consumer conformance** via Gateway fixture packages (token exchange, `/v1/infer`, budget reservation); C2/C3 referral-resolution fixtures from Registry CI — the `plan-platform.md` §7 cross-repo gate, both directions |
-| Integration (T0 kind) | Compose → sandbox → eval → results happy path; publish handoff through Core with Gate-lite policy; baseline delta report correctness; eval spans visible in Lens with revision-hash identity (§4.6) |
+| Unit | Pin validation (floating tag / sentinel / tombstoned matrices); canonical-JSON revision hashing stability; manifest validation field matrix; inline C3 artifact assembly (strict descriptor shape, instructions digest/layer parity, tool digest stripping, mcp-in-tools bucket mapping, model providers, annotations, name/version validation, prompt-ref resolution and failure modes); Core publish response/error mapping (201 digest + `policyPending`, 422 policy-denied/validation-failed, 409 conflict, 403/401 forbidden, 404 problem vs absent route, 503 precheck vs unavailable); grader verdicts (exact/regex/schema/numeric/tool-sequence) against golden cases; DAG validation (cycles, dangling refs, timeout ordering); lease/budget bookkeeping |
+| Contract | OpenAPI-generated suite (C13 proposal); **C8 consumer conformance** via Gateway fixture packages (token exchange, `/v1/infer`, budget reservation); C2/C3 referral-resolution fixtures from Registry CI; Core publish inline-artifact exchange fixtures (request `{type,artifact,labels}`, synchronous 201 with `policyPending`, problem mappings) — the `plan-platform.md` §7 cross-repo gate, both directions |
+| Integration (T0 kind) | Compose → sandbox → eval → results happy path; inline artifact publish handoff through Core with Gate-lite policy (Core stages Registry, Studio writes no Registry object); baseline delta report correctness; eval spans visible in Lens with revision-hash identity (§4.6) |
 | Teardown / chaos | Kill Operator mid-run → reap on restart; delete SandboxRun CR → orphan sweep reaps namespace; kill `studio-api` mid-eval → TTL expires sandbox, budget closes; Gateway staleness > 30 s → run fails closed (S4.2) with partial results |
 | Budget exhaustion | `tokenCap` hit mid-run → `failed: budget-exhausted`, results marked incomplete, no further reservations (S4.2 fail-closed) |
 | Security | Sandbox egress probes (metadata svc, cluster DNS, internet → all denied); lease replay outside the sandbox → denied (asserted via teardown revocation + TTL expiry, not via egress policy); redaction canaries in fixtures **absent from every stored row and API response** (§4.7); cross-workspace access matrix (S1.2-style probes); no-SA-token verification inside sandbox pods *(security pass-6 S-stu-2.2, 2026-11-17)* |
@@ -632,19 +751,19 @@ Every M7a/M7b exit criterion in `plan-studio.md` §2 traces to a row here.
 
 ## 10. Open questions
 
-| # | Question | Owner | Target |
-|---|---|---|---|
-| OQ-studio-01 | **Contract designation:** ratify the Studio API as C13 in `design-platform.md` §9 (contract index, consumer list: Studio UI, CI authors), or renumber | `design-platform.md` | M7a start |
-| OQ-studio-02 | **SandboxRun CRD adoption** (§5.1) as operator §4.9: controller ownership, condition set, TTL-controller semantics, and the **adapter eval-invocation endpoint contract** (`{session, inputs}` → `{finalOutput, toolCalls, usage}`) that both adapters must expose | `design-operator.md` | M7a |
-| OQ-studio-03 | **Core-side carries:** sandbox-provisioning route (Core writes SandboxRun CR on Studio's behalf, D-13), `sa/studio` identity class (§2.3), `author` role row (§7.3), publish-proxy for draft revisions | `design-core.md` | M7a |
-| OQ-studio-04 | **Gateway run-lease profile:** `wp:sbx:{runId}` audience convention, renewal semantics, revocation endpoint reachable from Core-mediated teardown, judge-lease audience | `design-gateway.md` | M7a |
-| OQ-studio-05 | **C9 eval comparability:** acceptance of `weftplane.sandbox.*` attributes in the ingestion schema; Lens-side filtering guidance for eval-vs-production comparison views | `design-lens.md` | M7b |
-| OQ-studio-06 | **Console parity:** `design-console.md` was **not on disk when this spec was written** (2026-11-17). Session-handling, CSP, and design-token requirements here (§2.1, §8.2) are stated as Studio-side commitments and must be reconciled with the Console spec when it lands; deep links Console→Studio are post-GA | `design-console.md` | Phase 5/7 boundary |
-| OQ-studio-07 | **CLI verbs:** `wftctl studio drafts|eval-sets|runs …` — worth a surface in alpha or post-GA? | `design-cli.md` | post-GA |
-| OQ-studio-08 | **Embeddings/similarity grader:** does C8 expose an embeddings route (§5.2 extension) or is the `semantic-similarity` grader blocked until it does? | `design-gateway.md` | M7b or post-GA |
-| OQ-studio-09 | **Registry batch resolution:** a batch "resolve N referrals → digest + policy_state" endpoint (C3) vs N single reads per draft save | `design-registry.md` | M7a |
-| OQ-studio-10 | **Gate sandbox admission context:** baseline rules enforced, approval workflows skipped for `weftplane.io/sandbox: "true"` namespaces (§5.3) — needs a namespace-class dimension in policy context | `design-gate.md` | M7a |
-| OQ-studio-11 | **Eval fixture JSON Schema publication** (fixture package for grader/dataset conformance, mirroring the Lens §5.1 pattern) | Studio (this repo) | M7b |
+| # | Question | Owner | Target | Disposition (2026-12-28) |
+|---|---|---|---|---|
+| OQ-studio-01 | **Contract designation:** ratify the Studio API as C13 in `design-platform.md` §9 (contract index, consumer list: Studio UI, CI authors), or renumber | `design-platform.md` | M7a start | Implemented as `/v1` C13 contract; alpha API reference + OpenAPI published in-repo (`docs/api-reference.md`, `api/openapi.yaml`). Owner disposition on formal C13 index remains tracked by `design-platform.md`; no Studio code block. |
+| OQ-studio-02 | **SandboxRun CRD adoption** (§5.1) as operator §4.9: controller ownership, condition set, TTL-controller semantics, and the **adapter eval-invocation endpoint contract** (`{session, inputs}` → `{finalOutput, toolCalls, usage}`) that both adapters must expose | `design-operator.md` | M7a | Adopted as `agents.weftplane.io/v1alpha1`; CR is emitted by Studio (`internal/sandbox/sandbox.go:27`) and reconciled by Operator. Eval endpoint implemented in `SandboxEval` (`eval/invoke`, JSON-RPC 2.0). v1beta1 promotion deferred to Core/Operator (no Studio switch until contract promotes). |
+| OQ-studio-03 | **Core-side carries:** sandbox-provisioning route (Core writes SandboxRun CR on Studio's behalf, D-13), `sa/studio` identity class (§2.3), `author` role row (§7.3), publish-proxy for draft revisions | `design-core.md` | M7a | Sandbox route implemented in Studio against the ratified wire (`CoreSandbox`: `POST/GET /v1/sandboxes`, teardown); C1 contract fixtures pinned (`tests/contract`). Publish is Core-mediated with no Studio Registry writes: Studio compiles the stored revision into an inline C3 agent artifact (`artifact: {name, version, descriptor, layers}` plus `labels`, no `stagingRef`) and posts it to Core's `POST /v1/workspaces/{ws}/publishes`; Core stages the validated manifest in Registry, runs the Gate pre-check, and commits synchronously. Core `201`/`2xx` may carry `policyPending: true` with `policyState: "pending"` (committed while pre-check pending) and Studio still emits its `201` outcome with `policyPending: true`; `202` is only defensive pending. Core `422 policy-denied` (with `ruleIds`), `422 validation-failed`, `409 conflict`, and problem-shaped `404` map to Studio `409 studio-not-publishable`; `401`/`403` to `403 studio-forbidden`; `503 policy-precheck-unavailable` to `503 policy-precheck-unavailable`; other `503`/absent route to `503 studio-publish-unavailable`. `author` role mapping remains configurable data. |
+| OQ-studio-04 | **Gateway run-lease profile:** `wp:sbx:{runId}` audience convention, renewal semantics, revocation endpoint reachable from Core-mediated teardown, judge-lease audience | `design-gateway.md` | M7a | Implemented and contract-pinned: run exchange names `{wp:sbx:{runId}, wp:studio:{ws}}`; judge lease `wp:studio:{ws}` with origin `{runId, graderId}`; budget register clamps applied caps; C8 fixtures green in `tests/contract`. |
+| OQ-studio-05 | **C9 eval comparability:** acceptance of `weftplane.sandbox.*` attributes in the ingestion schema; Lens-side filtering guidance for eval-vs-production comparison views | `design-lens.md` | M7b | Studio carrier Done: every SandboxRun carries `weftplane.release.digest` = candidate revision hash/release digest (§4.6); Core accepts `weftplane.release.digest` in its strict annotation allowlist with `^sha256:[a-f0-9]{64}$` validation; Operator materialization to the pod annotation and `WP_RELEASE_DIGEST` env is implemented. Lens-side filtering remains owned by `design-lens.md`. |
+| OQ-studio-06 | **Console parity:** `design-console.md` was **not on disk when this spec was written** (2026-11-17). Session-handling, CSP, and design-token requirements here (§2.1, §8.2) are stated as Studio-side commitments and must be reconciled with the Console spec when it lands; deep links Console→Studio are post-GA | `design-console.md` | Phase 5/7 boundary | Studio-side commitments implemented (in-memory session, CSP, no localStorage tokens); deep links post-GA. Console reconciliation remains with `design-console.md` owner. |
+| OQ-studio-07 | **CLI verbs:** `wftctl studio drafts|eval-sets|runs …` — worth a surface in alpha or post-GA? | `design-cli.md` | post-GA | Deferred post-GA; Studio REST API covers alpha. |
+| OQ-studio-08 | **Embeddings/similarity grader:** does C8 expose an embeddings route (§5.2 extension) or is the `semantic-similarity` grader blocked until it does? | `design-gateway.md` | M7b or post-GA | Not shipped in alpha (built-in graders only, D-studio-09); deferred pending Gateway embeddings route. |
+| OQ-studio-09 | **Registry batch resolution:** a batch "resolve N referrals → digest + policy_state" endpoint (C3) vs N single reads per draft save | `design-registry.md` | M7a | Alpha uses per-piece resolution through Core (N reads per save); batch endpoint not required for alpha. Owner: `design-registry.md`. |
+| OQ-studio-10 | **Gate sandbox admission context:** baseline rules enforced, approval workflows skipped for `weftplane.io/sandbox: "true"` namespaces (§5.3) — needs a namespace-class dimension in policy context | `design-gate.md` | M7a | Implemented via the `weftplane.io/sandbox: "true"` annotation contract (enforced by Core's strict CR allowlist/Operator materializer); owner doc `design-gate.md` retains policy dimension ownership. |
+| OQ-studio-11 | **Eval fixture JSON Schema publication** (fixture package for grader/dataset conformance, mirroring the Lens §5.1 pattern) | Studio (this repo) | M7b | In-repo contract fixtures published under `tests/contract/fixtures/` and `tests/contract/contract_test.go`; external package publication deferred post-GA. |
 
 ## 11. Decision log
 
@@ -660,5 +779,5 @@ Every M7a/M7b exit criterion in `plan-studio.md` §2 traces to a row here.
 | D-studio-08 | Eval transcripts and sensitive fixtures **redacted at rest** with the Lens ruleset reused verbatim (§4.7) | S2.11 without a second detector codebase; ruleset version stamps keep history honest | Studio-private regex set (rejected: divergence is where leaks live); store-raw-encrypt-at-rest (rejected: S2.11 says redacted, not merely encrypted) |
 | D-studio-09 | **Built-in graders only** in alpha; custom OCI/WASM graders post-GA (§4.2) | Custom code execution needs its own supply-chain design (signing, sandboxing, capabilities); alpha's value doesn't depend on it | Ship WASM graders now (rejected: unresolved exec sandbox); allow "prompt-template" custom graders (rejected: they are llm-judge configs — covered) |
 | D-studio-10 | AgentWorkflow: **spec finalized here, implementation post-GA**; inert-but-present per `design-operator.md` §4.8 with the `workflow-ack` gate (§6) | Phase 7's commitment is the spec; shipping an executor would multiply the sandbox threat model mid-alpha | Implement minimal DAG runner in Phase 7 (rejected: re-runs the S4 security review on a new executor); spec-after-GA (rejected: leaves C4 §4.8 half-defined) |
-| D-studio-11 | Unpublished drafts run under their **revision content hash as `weftplane.release.digest`** in C9 attributes (§4.6) | Keeps eval telemetry schema-valid (Lens §5.1 requires the sha256 shape) and reproducible; sandbox marking separates eval traffic | No telemetry for unpublished drafts (rejected: breaks C9 comparability, the point of §4.6); fake digest namespace (rejected: schema says sha256, period) |
+| D-studio-11 | Unpublished drafts run under their **revision content hash as `weftplane.release.digest`** in C9 attributes (§4.6) | Keeps eval telemetry schema-valid (Lens §5.1 requires the sha256 shape) and reproducible; sandbox marking separates eval traffic | No telemetry for unpublished drafts (rejected: breaks C9 comparability, the point of §4.6); fake digest namespace (rejected: schema says sha256, period). Shipped carrier (2026-12-28): `sandbox.Compose` emits the validated `weftplane.release.digest` annotation from the executor's candidate ref; Core accepts `weftplane.release.digest` in its strict annotation allowlist with `^sha256:[a-f0-9]{64}$` validation, and the Operator materializes it as the pod annotation and `WP_RELEASE_DIGEST` env. |
 | D-studio-12 | Studio's local event table is **operational, not audit** (§8.4); durable audit remains Core/Gate chains | A2's two-chain split exists precisely to stop audit-shaped data from accreting in component stores | Third hash chain in `studio` (rejected: dilutes anchors, S2.7 workload for zero benefit) |

@@ -1,66 +1,219 @@
 package executor
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
 
-	"github.com/weftplane/weftplane-studio/internal/gateway"
+	"github.com/weftplane/weftplane-studio/internal/grading"
+	"github.com/weftplane/weftplane-studio/internal/sandbox"
 )
 
-// GatewayEval is the real EvalClient: the §4.5 session driven over the
-// gateway's C8 surface. One Execute is one fresh session — the case
-// inputs as one conversation under the run lease (aud wp:sbx:{runId};
-// the studio class grants infer/mcp on it per §5.5). The lease
-// exchange itself rides the client's per-run cache: the driver's
-// provision step already exchanged under the same cache key, so the
-// eval phase adds no wire exchange and the §5.5 exactly-two invariant
-// (run lease, judge lease) holds across the whole drive. Tool calls
-// stay empty: a session here is one model turn, and tool sequences are
-// graded from observed calls only — none is honestly none.
-type GatewayEval struct {
-	// Gateway is the studio-identity-class C8 client.
-	Gateway *gateway.Client
-	// Model is the eval session's model; the gateway enforces the
-	// workspace policy allowlist on it (fail closed).
-	Model string
+// SandboxEval is the real EvalClient: the §4.5 session invoked over the
+// candidate unit's in-sandbox eval endpoint (operator design §4.12,
+// OQ-studio-02). The agent was materialized from the resolved draft
+// definition, so its model and instructions are the candidate's own; the
+// request carries only the advisory session identity and the ordered
+// case inputs. Each Execute is a fresh session and adds no gateway wire
+// exchange — the driver's provision step owns the single run-lease
+// exchange and the judge owns its own.
+type SandboxEval struct {
+	// HTTPClient overrides http.DefaultClient. The caller's case-timeout
+	// context bounds every request.
+	HTTPClient *http.Client
+	// BaseURL overrides the in-cluster unit Service origin for tests.
+	// Production derives http://sbx-{runId}.wp-sbx-{runId}.svc.
+	BaseURL func(runID string) string
 }
 
-var _ EvalClient = (*GatewayEval)(nil)
+var _ EvalClient = (*SandboxEval)(nil)
 
-// caseMaxTokens is the eval session's per-request output bound. The C8
-// surface requires a positive maxTokens (§5.4 budget-estimate integrity:
-// the reservation estimates input + output before shaping, and the
-// gateway does not default it — a zero request 400s honestly). The cap
-// bounds a runaway session's reserved spend; the run budget itself
-// stays the gateway's server-side clamp.
-const caseMaxTokens = 4096
+// maxEvalResponseBytes bounds the eval endpoint's response body before
+// decode; the endpoint returns no streaming and no partial output.
+const maxEvalResponseBytes = 16 << 20
 
-// Execute runs the session within the caller's deadline (the §4.5
+type evalRPCRequest struct {
+	JSONRPC string        `json:"jsonrpc"`
+	ID      string        `json:"id"`
+	Method  string        `json:"method"`
+	Params  evalRPCParams `json:"params"`
+}
+
+type evalRPCParams struct {
+	Session evalSession `json:"session"`
+	Inputs  []evalInput `json:"inputs"`
+}
+
+type evalSession struct {
+	RunID       string `json:"runId"`
+	WorkspaceID string `json:"workspaceId"`
+	CaseID      string `json:"caseId"`
+	Attempt     int    `json:"attempt"`
+}
+
+type evalInput struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type evalRPCError struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
+}
+
+func evalUnitBaseURL(runID string) (string, error) {
+	ns, err := sandbox.NamespaceName(runID)
+	if err != nil {
+		return "", err
+	}
+	svc, err := sandbox.CRName(runID)
+	if err != nil {
+		return "", err
+	}
+	return "http://" + svc + "." + ns + ".svc", nil
+}
+
+func (e *SandboxEval) endpoint(runID string) (string, error) {
+	base := ""
+	if e.BaseURL != nil {
+		base = e.BaseURL(runID)
+	} else {
+		b, err := evalUnitBaseURL(runID)
+		if err != nil {
+			return "", err
+		}
+		base = b
+	}
+	if base == "" {
+		return "", errors.New("executor: eval endpoint base URL is empty")
+	}
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("executor: eval endpoint base URL %q is not http(s)", base)
+	}
+	return strings.TrimRight(base, "/") + "/", nil
+}
+
+// Execute runs one fresh session within the caller's deadline (the §4.5
 // caseTimeout context the driver wraps).
-func (e *GatewayEval) Execute(ctx context.Context, req EvalRequest) (EvalResult, error) {
-	if e.Gateway == nil || e.Model == "" {
-		return EvalResult{}, errors.New("executor: eval session not configured (gateway or model missing)")
-	}
-	lease, err := e.Gateway.ExchangeRunLease(ctx, req.RunID, req.WorkspaceID)
+func (e *SandboxEval) Execute(ctx context.Context, req EvalRequest) (EvalResult, error) {
+	endpoint, err := e.endpoint(req.RunID)
 	if err != nil {
 		return EvalResult{}, err
 	}
-	msgs := make([]gateway.Message, 0, len(req.Inputs))
+	inputs := make([]evalInput, 0, len(req.Inputs))
 	for _, in := range req.Inputs {
-		msgs = append(msgs, gateway.Message{Role: in.Role, Content: in.Content})
+		inputs = append(inputs, evalInput{Role: in.Role, Content: in.Content})
 	}
-	resp, err := e.Gateway.Infer(ctx, lease, gateway.InferRequest{
-		Model:       e.Model,
-		Messages:    msgs,
-		MaxTokens:   caseMaxTokens,
-		Temperature: 0,
-	})
+	rpc := evalRPCRequest{
+		JSONRPC: "2.0",
+		ID:      fmt.Sprintf("%s:%s:%d", req.RunID, req.CaseID, req.Attempt),
+		Method:  "eval/invoke",
+		Params: evalRPCParams{
+			Session: evalSession{
+				RunID:       req.RunID,
+				WorkspaceID: req.WorkspaceID,
+				CaseID:      req.CaseID,
+				Attempt:     req.Attempt,
+			},
+			Inputs: inputs,
+		},
+	}
+	body, err := json.Marshal(rpc)
 	if err != nil {
-		return EvalResult{}, err
+		return EvalResult{}, fmt.Errorf("executor: eval request encode: %w", err)
 	}
-	return EvalResult{
-		FinalOutput:  resp.Text,
-		InputTokens:  resp.InputTokens,
-		OutputTokens: resp.OutputTokens,
-	}, nil
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return EvalResult{}, fmt.Errorf("executor: eval request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "application/json")
+
+	client := e.HTTPClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return EvalResult{}, fmt.Errorf("executor: eval invoke: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxEvalResponseBytes+1))
+	if err != nil {
+		return EvalResult{}, fmt.Errorf("executor: eval response read: %w", err)
+	}
+	if len(raw) > maxEvalResponseBytes {
+		return EvalResult{}, fmt.Errorf("executor: eval response exceeds %d bytes", maxEvalResponseBytes)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return EvalResult{}, fmt.Errorf("executor: eval endpoint status %d", resp.StatusCode)
+	}
+
+	var envelope struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Result  json.RawMessage `json:"result"`
+		Error   *evalRPCError   `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return EvalResult{}, fmt.Errorf("executor: eval response decode: %w", err)
+	}
+	if envelope.Error != nil {
+		msg := envelope.Error.Message
+		if msg == "" {
+			msg = "unspecified error"
+		}
+		if strings.Contains(strings.ToLower(msg), "budget denied") ||
+			bytes.Contains(bytes.ToLower(envelope.Error.Data), []byte("budget denied")) {
+			return EvalResult{}, fmt.Errorf("%w: eval rpc error %d: %s", ErrBudgetDenied, envelope.Error.Code, msg)
+		}
+		return EvalResult{}, fmt.Errorf("executor: eval rpc error %d: %s", envelope.Error.Code, msg)
+	}
+	if envelope.JSONRPC != "2.0" {
+		return EvalResult{}, errors.New("executor: eval response is not JSON-RPC 2.0")
+	}
+	if len(envelope.Result) == 0 || bytes.Equal(bytes.TrimSpace(envelope.Result), []byte("null")) {
+		return EvalResult{}, errors.New("executor: eval response has no result")
+	}
+
+	var result struct {
+		FinalOutput *string `json:"finalOutput"`
+		ToolCalls   []struct {
+			Name string         `json:"name"`
+			Args map[string]any `json:"args"`
+		} `json:"toolCalls"`
+		Usage *struct {
+			InputTokens  int64 `json:"inputTokens"`
+			OutputTokens int64 `json:"outputTokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(envelope.Result, &result); err != nil {
+		return EvalResult{}, fmt.Errorf("executor: eval result decode: %w", err)
+	}
+	if result.FinalOutput == nil {
+		return EvalResult{}, errors.New("executor: eval result omitted finalOutput")
+	}
+	out := EvalResult{FinalOutput: *result.FinalOutput}
+	for i, tc := range result.ToolCalls {
+		if tc.Name == "" {
+			return EvalResult{}, fmt.Errorf("executor: eval tool call %d has no name", i)
+		}
+		out.ToolCalls = append(out.ToolCalls, grading.ToolCall{Name: tc.Name, Args: tc.Args})
+	}
+	if result.Usage != nil {
+		if result.Usage.InputTokens < 0 || result.Usage.OutputTokens < 0 {
+			return EvalResult{}, errors.New("executor: eval usage must not be negative")
+		}
+		out.InputTokens = result.Usage.InputTokens
+		out.OutputTokens = result.Usage.OutputTokens
+	}
+	return out, nil
 }

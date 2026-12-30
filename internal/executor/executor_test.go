@@ -11,6 +11,7 @@ import (
 
 	"github.com/weftplane/weftplane-studio/internal/evalsets"
 	"github.com/weftplane/weftplane-studio/internal/gateway"
+	"github.com/weftplane/weftplane-studio/internal/runs"
 	"github.com/weftplane/weftplane-studio/internal/store"
 )
 
@@ -249,6 +250,41 @@ func TestBudgetExhaustionPartialResults(t *testing.T) {
 	history := b.transitionHistory()
 	if len(history) == 0 || history[len(history)-1] != [2]string{store.RunFinalizing, store.RunFailed} {
 		t.Fatalf("final transition = %v, want finalizing→failed", history)
+	}
+}
+
+// TestExpiredOnSandboxGone: a SandboxRun that expires under a live run
+// lands expired from running or finalizing, with teardown once, budget
+// forgotten, and the reason ledgered.
+func TestExpiredOnSandboxGone(t *testing.T) {
+	for _, status := range []string{store.RunRunning, store.RunFinalizing} {
+		t.Run(status, func(t *testing.T) {
+			b := newFakeBackend()
+			core := newFakeCore()
+			core.condErr = ErrSandboxGone
+			ev := newFakeEval()
+			startRow(b, t, testDefinition(), []string{"exact-match"}, status,
+				[]evalsets.EvalCase{simpleCase("case-1", "x")})
+			l := newTestLoop(t, b, core, ev, nil, nil, nil)
+
+			if err := l.Run(context.Background(), testWorkspace, testRun); err != nil {
+				t.Fatal(err)
+			}
+			row := b.getRow()
+			if row.Status != store.RunExpired {
+				t.Fatalf("status = %q, want expired; history=%v events=%+v", row.Status, b.transitionHistory(), b.recordedEvents())
+			}
+			if row.FailureModifier != store.FailureModifierNone {
+				t.Fatalf("modifier = %q, want none (expired is not a failure modifier)", row.FailureModifier)
+			}
+			if core.teardownCount() != 1 {
+				t.Fatalf("teardowns = %d, want 1", core.teardownCount())
+			}
+			hist := b.transitionHistory()
+			if len(hist) == 0 || hist[len(hist)-1] != [2]string{status, store.RunExpired} {
+				t.Fatalf("final transition = %v, want %s→expired", hist, status)
+			}
+		})
 	}
 }
 
@@ -497,5 +533,76 @@ func TestPendingConditionsHold(t *testing.T) {
 	}
 	if core.polls < 3 {
 		t.Fatalf("condition polls = %d, want the holds before Ready", core.polls)
+	}
+}
+
+// TestSubmitCarriesCandidateRefReleaseDigest checks the C9 carrier:
+// the candidate revision hash or release digest rides the SandboxRun
+// annotation and is distinct from spec.definitionDigest.
+func TestSubmitCarriesCandidateRefReleaseDigest(t *testing.T) {
+	def := testDefinition()
+	draftRef := digestOf(def)
+	releaseRef := "sha256:" + strings.Repeat("9f", 32)
+	cases := []struct {
+		name      string
+		ref       string
+		published bool
+	}{
+		{name: "draft revision", ref: draftRef},
+		{name: "published release", ref: releaseRef, published: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newFakeBackend()
+			core := newFakeCore()
+			ev := newFakeEval()
+			var row store.RunRow
+			if tc.published {
+				row = store.RunRow{
+					ID: testRun, WorkspaceID: testWorkspace,
+					Manifest: manifestBytes(t, def, []string{"exact-match"}, func(m *runs.RunManifest) {
+						m.Candidate = runs.CandidateRef{ReleaseDigest: tc.ref}
+					}),
+					CandidateRef: tc.ref, Status: store.RunProvisioning,
+				}
+				core.defs[tc.ref] = def
+				b.putRow(row)
+				b.putVersion(testSetID, 1, "published", evalSetBody(t, []evalsets.EvalCase{simpleCase("case-1", "x")}))
+			} else {
+				startRow(b, t, def, []string{"exact-match"}, store.RunProvisioning,
+					[]evalsets.EvalCase{simpleCase("case-1", "x")})
+				row = b.getRow()
+			}
+			m, err := manifestOf(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l := newTestLoop(t, b, core, ev, nil, nil, nil)
+			done, err := l.submitOnce(context.Background(), &drive{ws: testWorkspace, id: testRun},
+				row, m, gateway.Lease{}, gateway.Budget{})
+			if err != nil || !done {
+				t.Fatalf("submitOnce = (%v, %v), want done with no error", done, err)
+			}
+			var cr struct {
+				Metadata struct {
+					Annotations map[string]string `json:"annotations"`
+				} `json:"metadata"`
+				Spec struct {
+					DefinitionDigest string `json:"definitionDigest"`
+				} `json:"spec"`
+			}
+			if err := json.Unmarshal(core.lastSubmit().CRDocument, &cr); err != nil {
+				t.Fatalf("decode CR: %v", err)
+			}
+			if got := cr.Metadata.Annotations["weftplane.release.digest"]; got != tc.ref {
+				t.Fatalf("weftplane.release.digest = %q, want %q", got, tc.ref)
+			}
+			if got := cr.Metadata.Annotations["weftplane.io/sandbox"]; got != "true" {
+				t.Fatalf("sandbox annotation = %q, want true", got)
+			}
+			if cr.Spec.DefinitionDigest == tc.ref {
+				t.Fatalf("definitionDigest unexpectedly equals candidate ref %q", tc.ref)
+			}
+		})
 	}
 }

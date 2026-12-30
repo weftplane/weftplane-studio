@@ -14,7 +14,8 @@ info:
     `https://weftplane.io/problems/` (studio's types carry the
     `studio-` prefix) and the extension member `requestId`; lists are
     cursor-paginated (`?cursor=&limit=`, default 50, max 500) returning
-    `{items, nextCursor, totalEstimate}`; unsafe methods honor
+    `{items}` plus the `nextCursor` response header (`X-Next-Cursor`; no
+    `totalEstimate`); unsafe methods honor
     `Idempotency-Key` (a retried run submit maps to the same `runId` —
     a crashed submit cannot double-provision a sandbox; eval-set POSTs
     accept the header but do not dedupe — each version POST freezes a
@@ -32,15 +33,22 @@ info:
     the `piece` extension member), `studio-draft-conflict` (409, stale
     `If-Match` revision hash), `studio-eval-set-immutable` (409,
     mutation of a published version), `studio-not-publishable` (409,
-    names the failing piece), `studio-run-limit` (429,
+    names the failing piece; also maps Core `422 policy-denied` with
+    `ruleIds`, `422 validation-failed`, `409 conflict`, and problem-shaped
+    `404`), `studio-run-limit` (429,
     concurrent-sandbox cap), `studio-idempotency-quota` (429,
     idempotency-key write quota exceeded for this principal/scope),
     `studio-budget-exhausted` (409, terminal
     run state — the run itself failed, the API is fine),
-    `studio-forbidden` (403), `studio-manifest-invalid` (422,
+    `studio-forbidden` (403, including Core `401`/`403`),
+    `studio-manifest-invalid` (422,
     field-level details; a client-supplied `gateway.leaseAudience` that
-    mismatches the derived `wp:sbx:{runId}` is in this class). Generic
-    C1 types also apply: `unauthenticated` (401), `invalid-input` (400),
+    mismatches the derived `wp:sbx:{runId}` is in this class),
+    `policy-precheck-unavailable` (503, retryable fail-closed publish
+    pre-check outage), `studio-publish-unavailable` (503, Core publish
+    handoff or prompt resolution unavailable). Generic
+    C1 types also apply: `unauthenticated` (401), `invalid-input` (400,
+    and 422 for an invalid publish `version`),
     `not-found` (404), `conflict` (409), `not-implemented` (501),
     `introspection-unavailable` (503).
 
@@ -459,14 +467,27 @@ paths:
       - $ref: "#/components/parameters/DraftId"
     post:
       tags: [drafts]
-      summary: Core-mediated publish (no Studio bypass of Gate)
+      summary: Core-mediated inline artifact publish (no Studio bypass of Gate)
       description: >
-        Studio forwards to Core → Registry validate ∥ Gate pre-check; the
-        composed bundle passes the same Gate baseline as any CLI publish.
-        Publish re-validates every pin: a piece tombstoned since
-        composition fails the publish with the offending piece named
-        (409 `studio-not-publishable`). Requires the `publish`
-        capability (alpha mapping — publisher).
+        Studio validates the revision envelope's C3 artifact name and optional
+        SemVer 2.0.0 `version` (default `0.1.<revision>`), re-validates every
+        pin, resolves prompt refs through Core, and compiles the stored
+        revision into an inline C3 agent artifact (strict descriptor plus
+        instructions layer). It posts `{type: "agent", artifact: {name,
+        version, descriptor, layers}, labels}` (no `stagingRef`) to Core's
+        `POST /v1/workspaces/{ws}/publishes` with an Idempotency-Key; Core
+        mediates Registry staging, Gate pre-check, and commit, and Studio
+        performs no Registry writes or Gate calls. Core's synchronous `201`
+        may carry `policyPending: true` with `policyState: "pending"` — a
+        committed release whose pre-check is still pending; Studio treats it
+        as published and exposes `policyPending: true`. Core `422
+        policy-denied` (with `ruleIds`), `422 validation-failed`, `409
+        conflict`, and problem-shaped `404` map to Studio `409
+        studio-not-publishable`; Core `401`/`403` maps to `403
+        studio-forbidden`; Core `503 policy-precheck-unavailable` maps to
+        retryable `503 policy-precheck-unavailable`, and other `503`/transport
+        failures or an absent route map to `503 studio-publish-unavailable`.
+        Requires the `publish` capability (alpha mapping — publisher).
       operationId: publishDraft
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -479,24 +500,47 @@ paths:
               type: object
               properties:
                 revisionHash: { $ref: "#/components/schemas/Digest" }
+                version:
+                  type: string
+                  description: >
+                    Optional Semantic Versioning 2.0.0 version without a
+                    leading `v`. Omitted defaults to `0.1.<revision>`.
+                    Invalid values return `422 invalid-input`.
+                  pattern: '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
               required: [revisionHash]
       responses:
         "201":
-          description: Publish committed synchronously.
+          description: >
+            Publish committed synchronously through Core. `policyPending:
+            true` marks a committed release whose Gate pre-check is still
+            pending and does not park the draft.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PublishOutcome" }
         "202":
-          description: A referral's gate policy check is still pending; poll the draft for the outcome.
+          description: Defensive pending response only; parks the draft in publishing (Core reports committed-with-pending-precheck as 201 policyPending).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PublishPending" }
+        "400":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/StudioForbidden"
         "409":
           $ref: "#/components/responses/StudioNotPublishable"
         "422":
-          $ref: "#/components/responses/StudioPinInvalid"
-        "400":
-          $ref: "#/components/responses/Problem"
+          description: Invalid `version` (`422 invalid-input`), or re-validation pin failure (`422 studio-pin-invalid`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503":
+          description: >
+            Retryable `policy-precheck-unavailable` (workspace fail-closed
+            Gate outage) or `studio-publish-unavailable` (other Core 503,
+            transport failure, absent route, or unavailable prompt resolver).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         default:
           $ref: "#/components/responses/Problem"
 
@@ -984,7 +1028,7 @@ components:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
     StudioNotPublishable:
-      description: Publish re-validation failed; the failing piece is named in `details`.
+      description: Publish refused by Core `422 policy-denied` (with `ruleIds`), `422 validation-failed`, `409 conflict`, problem-shaped `404`, re-validation failure (piece named in `piece`), invalid artifact name, or invalid/unresolvable prompt ref.
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
@@ -1020,6 +1064,10 @@ components:
             name: { type: string }
             digest: { $ref: "#/components/schemas/Digest" }
             reason: { type: string }
+        ruleIds:
+          type: array
+          items: { type: string }
+          description: Gate rule IDs carried on studio-not-publishable when Core answered `422 policy-denied`.
         details:
           description: Type-specific payload — for studio-manifest-invalid, field-level entries with JSON pointers.
         instance: { type: string, format: uri }
@@ -1180,8 +1228,10 @@ components:
         Immutable and content-addressed. The revision is stored and hashed
         as its canonical JSON; the hash covers base + values + pieces
         exactly as serialized. Provenance: a run record cites
-        `draft_revision` exactly, and an unpublished revision's content
-        hash IS its `weftplane.release.digest` in eval telemetry.
+        `draft_revision` exactly. An unpublished revision's content hash is
+        carried as the SandboxRun `weftplane.release.digest` annotation (and
+        the released digest after publish) for C9 eval telemetry — see
+        design-studio §4.6.
       properties:
         schemaVersion: { type: integer, const: 1 }
         name: { type: string }
@@ -1217,15 +1267,17 @@ components:
 
     PublishOutcome:
       type: object
-      description: The 201 publish body — committed synchronously. The draft now carries the release digest; runs may cite it via the draft.
+      description: "The 201 publish body — committed synchronously through Core. The returned release digest is also written onto the draft. `policyPending: true` marks a committed release whose Gate pre-check is still pending."
       properties:
         outcome: { type: string, enum: [published] }
         revision: { type: integer, description: The committed draft revision. }
-      required: [outcome, revision]
+        releaseDigest: { $ref: "#/components/schemas/Digest", description: The Core-issued release digest written onto the draft's published_digest. }
+        policyPending: { type: boolean, description: Present and true when Core committed the release synchronously with policyState `pending`; the draft is published. }
+      required: [outcome, revision, releaseDigest]
 
     PublishPending:
       type: object
-      description: The 202 publish body — a referral's gate policy check is still pending. Poll the draft for the outcome.
+      description: The 202 publish body — defensive pending response only; the draft is parked in `publishing` (Core reports committed-with-pending-precheck as 201 with policyPending).
       properties:
         status: { type: string, enum: [pending] }
       required: [status]

@@ -34,13 +34,15 @@ type Backend interface {
 var _ Backend = (*store.Store)(nil)
 
 // Deps carries the wired collaborators. Backend and Auth are required;
-// Policy, Catalog, and Now default when nil.
+// Policy, Catalog, Publisher, PromptResolver, and Now default when nil.
 type Deps struct {
-	Backend Backend
-	Auth    *authz.Authorizer
-	Policy  PolicyChecker
-	Catalog CatalogSource
-	Now     func() time.Time
+	Backend        Backend
+	Auth           *authz.Authorizer
+	Policy         PolicyChecker
+	Catalog        CatalogSource
+	Publisher      Publisher
+	PromptResolver PromptResolver
+	Now            func() time.Time
 }
 
 // Register mounts the composition routes on mux. Every route sits under
@@ -145,6 +147,8 @@ func (h *handlers) catalog() CatalogSource {
 	return unconfiguredCatalog{}
 }
 
+func (h *handlers) publisher() Publisher { return h.deps.Publisher }
+
 const (
 	maxBodyBytes = 2 << 20 // draft and publish bodies
 	defaultLimit = 50
@@ -171,14 +175,17 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // problemTitles keeps problem rendering data-driven; slugs are the
 // contract's, statuses carry the semantics.
 var problemTitles = map[string]string{
-	"invalid-input":            "Invalid input",
-	"not-found":                "Not found",
-	"conflict":                 "Conflict",
-	"internal":                 "Internal error",
-	"studio-pin-invalid":       "Invalid pin",
-	"studio-draft-conflict":    "Draft conflict",
-	"studio-not-publishable":   "Not publishable",
-	"studio-idempotency-quota": "Idempotency quota exceeded",
+	"invalid-input":               "Invalid input",
+	"not-found":                   "Not found",
+	"conflict":                    "Conflict",
+	"internal":                    "Internal error",
+	"studio-pin-invalid":          "Invalid pin",
+	"studio-draft-conflict":       "Draft conflict",
+	"studio-not-publishable":      "Not publishable",
+	"studio-forbidden":            "Forbidden",
+	"studio-publish-unavailable":  "Publish unavailable",
+	"policy-precheck-unavailable": "Policy pre-check unavailable",
+	"studio-idempotency-quota":    "Idempotency quota exceeded",
 }
 
 func problemTitle(slug string) string {

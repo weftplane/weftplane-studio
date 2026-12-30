@@ -1,0 +1,16 @@
+{
+  "run_id": "run-1",
+  "cr_name": "sbx-run-1",
+  "conditions": {
+    "conditions": [
+      {"type": "Provisioned", "status": "True"},
+      {"type": "Ready", "status": "True"},
+      {"type": "TeardownComplete", "status": "False"}
+    ]
+  },
+  "teardown_complete": {
+    "conditions": [
+      {"type": "TeardownComplete", "status": "True"}
+    ]
+  }
+}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/weftplane/weftplane-studio/internal/httpx"
+	"github.com/weftplane/weftplane-studio/internal/ratelimit"
 )
 
 // Forwarding headers: the resolved principal rides every human-originated
@@ -47,6 +48,7 @@ type Authorizer struct {
 	Verifier     *Verifier
 	Introspector *Introspector
 	Table        Table
+	Limiter      *ratelimit.Limiter
 }
 
 // New wires the authorizer.
@@ -121,6 +123,9 @@ func (a *Authorizer) Require(capability string, h http.HandlerFunc) http.Handler
 			})
 			return
 		}
+		if a.Limiter != nil && !a.Limiter.Enforce(w, r, claims.Subject, ratelimit.ClassOf(r.Method, r.URL.Path)) {
+			return
+		}
 		p := Principal{
 			ActorType: claims.Type,
 			ActorID:   claims.Subject,
@@ -145,10 +150,14 @@ func (a *Authorizer) WhoamiHandler() http.HandlerFunc {
 			})
 			return
 		}
-		if _, err := a.Verifier.Verify(r.Context(), token, time.Now()); err != nil {
+		claims, err := a.Verifier.Verify(r.Context(), token, time.Now())
+		if err != nil {
 			httpx.WriteProblem(w, r, httpx.Problem{
 				Type: "unauthenticated", Title: "Authentication required", Status: http.StatusUnauthorized,
 			})
+			return
+		}
+		if a.Limiter != nil && !a.Limiter.Enforce(w, r, claims.Subject, ratelimit.ClassOf(r.Method, r.URL.Path)) {
 			return
 		}
 		body, status, err := a.Introspector.Whoami(r.Context(), token)

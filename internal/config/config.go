@@ -105,6 +105,15 @@ type Config struct {
 	StoreTranscripts     bool
 	TranscriptMessageCap int
 
+	// Per-principal API edge rate limits (requests per minute, §7.4).
+	RateLimitRunStarts int
+	RateLimitWrites    int
+	RateLimitReads     int
+
+	// RetentionDays bounds transcripts/run-results retention (default 90,
+	// chart-bounded to at most MaxRetentionDays).
+	RetentionDays int
+
 	// Secure flag on the rotating-refresh cookie (wfp_studio_srt). False
 	// is a plaintext dev posture; the chart sets true for the TLS API.
 	CookieSecure bool
@@ -124,16 +133,15 @@ type Config struct {
 	// STUDIO_CORE_URL, STUDIO_SERVICE_PRINCIPAL, or STUDIO_GATEWAY_URL
 	// fails fast at boot.
 	ExecutorEnabled bool
-
-	// EvalModel is the model the §4.5 eval sessions ride (gateway-routed;
-	// the workspace policy allowlist governs it server-side). Required
-	// when the executor is enabled.
-	EvalModel string
 }
 
 // MaxJWKSCacheTTL caps the JWKS staleness bound: a longer cache would let
 // a rotated-away key keep validating past the platform budget.
 const MaxJWKSCacheTTL = 60 * time.Second
+
+// MaxRetentionDays is the chart-bounded retention ceiling (design-studio
+// §4.8).
+const MaxRetentionDays = 365
 
 // Load resolves the environment into a Config, failing on malformed
 // values (fail fast at startup, not at first use).
@@ -158,6 +166,10 @@ func Load() (Config, error) {
 		RedactionRuleset:           1,
 		BudgetTokenCapDefault:      200000,
 		BudgetCostCapMicrosDefault: 5000000,
+		RateLimitRunStarts:         10,
+		RateLimitWrites:            60,
+		RateLimitReads:             300,
+		RetentionDays:              90,
 		PickupEnabled:              true,
 	}
 	var err error
@@ -231,10 +243,27 @@ func Load() (Config, error) {
 	if cfg.TranscriptMessageCap, err = envInt("STUDIO_TRANSCRIPT_MESSAGE_CAP", 16*1024); err != nil {
 		return cfg, err
 	}
+	if cfg.RateLimitRunStarts, err = envInt("STUDIO_RATE_LIMIT_RUN_STARTS", 10); err != nil {
+		return cfg, err
+	}
+	if cfg.RateLimitWrites, err = envInt("STUDIO_RATE_LIMIT_WRITES", 60); err != nil {
+		return cfg, err
+	}
+	if cfg.RateLimitReads, err = envInt("STUDIO_RATE_LIMIT_READS", 300); err != nil {
+		return cfg, err
+	}
+	if cfg.RateLimitRunStarts <= 0 || cfg.RateLimitWrites <= 0 || cfg.RateLimitReads <= 0 {
+		return cfg, fmt.Errorf("config: rate limits must be positive")
+	}
+	if cfg.RetentionDays, err = envInt("STUDIO_RETENTION_DAYS", 90); err != nil {
+		return cfg, err
+	}
+	if cfg.RetentionDays < 1 || cfg.RetentionDays > MaxRetentionDays {
+		return cfg, fmt.Errorf("config: retention days must be between 1 and %d", MaxRetentionDays)
+	}
 	if cfg.ExecutorEnabled, err = envBool("STUDIO_EXECUTOR_ENABLED", false); err != nil {
 		return cfg, err
 	}
-	cfg.EvalModel = os.Getenv("STUDIO_EVAL_MODEL")
 	if cfg.RoleCapabilities, err = roleTable(os.Getenv("STUDIO_ROLE_CAPABILITIES")); err != nil {
 		return cfg, err
 	}

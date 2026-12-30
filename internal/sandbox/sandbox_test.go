@@ -46,6 +46,9 @@ func TestComposeValidCR(t *testing.T) {
 	if cr.Metadata.Annotations[AnnotationSandbox] != AnnotationSandboxTrue {
 		t.Fatalf("missing sandbox annotation")
 	}
+	if len(cr.Metadata.Annotations) != 1 {
+		t.Fatalf("annotations without release digest: %+v", cr.Metadata.Annotations)
+	}
 	if cr.Spec.GatewayLease.SecretName != "wp-sbx-"+testRunID+"-lease" {
 		t.Fatalf("lease secret %q", cr.Spec.GatewayLease.SecretName)
 	}
@@ -57,6 +60,45 @@ func TestComposeValidCR(t *testing.T) {
 	}
 	if cr.Spec.Resources != DefaultResources() {
 		t.Fatalf("resources not defaulted: %+v", cr.Spec.Resources)
+	}
+}
+
+func TestComposeReleaseDigestAnnotation(t *testing.T) {
+	in := validInput()
+	release := "sha256:" + strings.Repeat("a1", 32)
+	in.ReleaseDigest = release
+	cr, err := Compose(in)
+	if err != nil {
+		t.Fatalf("Compose: %v", err)
+	}
+	if got := cr.Metadata.Annotations[AnnotationReleaseDigest]; got != release {
+		t.Fatalf("release digest annotation = %q, want %q", got, release)
+	}
+	if got := cr.Metadata.Annotations[AnnotationSandbox]; got != AnnotationSandboxTrue {
+		t.Fatalf("sandbox annotation = %q, want %q", got, AnnotationSandboxTrue)
+	}
+	doc, err := cr.Document()
+	if err != nil {
+		t.Fatalf("Document: %v", err)
+	}
+	if !strings.Contains(string(doc), `"weftplane.release.digest":"`+release+`"`) {
+		t.Fatalf("release digest annotation missing from document: %s", doc)
+	}
+}
+
+func TestComposeReleaseDigestValidation(t *testing.T) {
+	for _, bad := range []string{
+		"not-a-digest",
+		"sha256:abc",
+		"sha256:" + strings.Repeat("A", 64),
+		"sha512:" + strings.Repeat("a", 64),
+	} {
+		in := validInput()
+		in.ReleaseDigest = bad
+		_, err := Compose(in)
+		if err == nil || !strings.Contains(err.Error(), ErrInvalidReleaseDigest.Error()) {
+			t.Fatalf("invalid release digest %q accepted: %v", bad, err)
+		}
 	}
 }
 
@@ -216,6 +258,8 @@ func TestNamespaceManifests(t *testing.T) {
 		`weftplane.io/gateway":"true"`,
 		`weftplane.io/lens-ingest":"true"`,
 		`weftplane.io/studio":"true"`,
+		`"namespaceSelector":{}`,
+		`"podSelector":{"matchLabels":{"weftplane.io/studio":"true"}}`,
 		`"policyTypes":["Egress","Ingress"]`,
 	} {
 		if !strings.Contains(np, want) {

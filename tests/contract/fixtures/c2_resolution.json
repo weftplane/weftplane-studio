@@ -1,0 +1,26 @@
+{
+  "workspace": "ws-1",
+  "pin": {
+    "name": "triage-system",
+    "digest": "sha256:0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d"
+  },
+  "resolve": {
+    "artifactId": "art-1",
+    "versionId": "ver-1",
+    "version": "2.0.1",
+    "digest": "sha256:0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d",
+    "policyState": "clear"
+  },
+  "detail": {
+    "descriptor": {
+      "name": "triage-system",
+      "description": "System prompt for incident triage.",
+      "templates": [{"name": "system", "body": "You triage incidents."}],
+      "modelHints": {"providers": ["anthropic"]}
+    },
+    "versions": [
+      {"digest": "sha256:0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d0c3d"}
+    ]
+  },
+  "stale_digest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+}

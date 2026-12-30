@@ -120,6 +120,50 @@ main {
   color: var(--wfp-ink-muted);
 }
 
+.code-editor {
+  display: block;
+  width: 100%;
+  margin: var(--wfp-space-2) 0;
+  padding: var(--wfp-space-3);
+  border: 1px solid var(--wfp-border-subtle);
+  border-radius: var(--wfp-radius-sm);
+  background: var(--wfp-surface-raised);
+  color: var(--wfp-ink);
+  font-family: var(--wfp-font-mono);
+  font-size: var(--wfp-text-sm);
+  resize: vertical;
+}
+
+.toolbar {
+  display: flex;
+  gap: var(--wfp-space-2);
+  flex-wrap: wrap;
+}
+
+.banner-ok {
+  padding: var(--wfp-space-2) var(--wfp-space-4);
+  border: 1px solid var(--wfp-border-subtle);
+  border-radius: var(--wfp-radius-sm);
+  background: var(--wfp-surface-raised);
+}
+
+.problem-details {
+  margin: var(--wfp-space-1) 0;
+  padding-left: var(--wfp-space-5);
+}
+
+.selected {
+  background: var(--wfp-accent-soft);
+}
+
+.transcript-entry pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: var(--wfp-space-2);
+  background: var(--wfp-surface-raised);
+  border-radius: var(--wfp-radius-sm);
+}
+
 .page {
   display: flex;
   flex-direction: column;

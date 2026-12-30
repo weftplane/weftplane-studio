@@ -97,8 +97,12 @@ type Input struct {
 	Project          string
 	DefinitionDigest string
 	Definition       []byte
-	TTL              time.Duration
-	Resources        Resources
+	// ReleaseDigest is the C9 candidate identity emitted as the
+	// weftplane.release.digest annotation (draft revision hash or released
+	// digest). Empty omits the annotation.
+	ReleaseDigest string
+	TTL           time.Duration
+	Resources     Resources
 	// Budget is the APPLIED (post-clamp) budget — min(manifest,
 	// workspace policy ceiling): the composer is pure and must not
 	// know the ceiling. Zero omits spec.budget entirely; negative
@@ -128,6 +132,9 @@ func Compose(in Input) (SandboxRun, error) {
 	}
 	if len(in.Definition) == 0 {
 		return SandboxRun{}, ErrDefinitionMissing
+	}
+	if in.ReleaseDigest != "" && !digestShape.MatchString(in.ReleaseDigest) {
+		return SandboxRun{}, fmt.Errorf("%w: %q", ErrInvalidReleaseDigest, in.ReleaseDigest)
 	}
 	if len(in.Definition) > MaxDefinitionBytes {
 		return SandboxRun{}, fmt.Errorf("%w: %d > %d bytes", ErrDefinitionTooLarge, len(in.Definition), MaxDefinitionBytes)
@@ -176,18 +183,22 @@ func Compose(in Input) (SandboxRun, error) {
 		return SandboxRun{}, ErrInvalidWorkspace
 	}
 	// The document carries no metadata.namespace: Core writes the CR
-	// into its own system namespace and refuses a client-supplied one
-	// (the OQ-studio-03 allowlist admits name + the marker annotation
-	// only). CRNamespace stays the derivation constant for the namespace
-	// manifests and the sandbox namespace name.
+	// into its own system namespace and refuses a client-supplied one.
+	// Core's strict annotation allowlist admits the sandbox marker and the
+	// C9 release-digest annotation. CRNamespace stays the derivation
+	// constant for the namespace manifests and the sandbox namespace name.
+	annotations := map[string]string{
+		AnnotationSandbox: AnnotationSandboxTrue,
+	}
+	if in.ReleaseDigest != "" {
+		annotations[AnnotationReleaseDigest] = in.ReleaseDigest
+	}
 	return SandboxRun{
 		APIVersion: APIVersion,
 		Kind:       Kind,
 		Metadata: ObjectMeta{
-			Name: name,
-			Annotations: map[string]string{
-				AnnotationSandbox: AnnotationSandboxTrue,
-			},
+			Name:        name,
+			Annotations: annotations,
 		},
 		Spec: Spec{
 			Workspace:        in.Workspace,

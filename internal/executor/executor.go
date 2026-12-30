@@ -122,6 +122,7 @@ func New(deps LoopDeps) (*Loop, error) {
 type drive struct {
 	ws, id       string
 	denied       atomic.Bool
+	expired      atomic.Bool
 	teardownOnce sync.Once
 }
 

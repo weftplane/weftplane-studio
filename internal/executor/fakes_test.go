@@ -134,9 +134,7 @@ func (f *fakeBackend) TransitionRun(_ context.Context, p store.TransitionRunPara
 		}
 	}
 	row.Status = p.To
-	if p.To == store.RunFailed {
-		row.FailureModifier = p.FailureModifier
-	}
+	row.FailureModifier = p.FailureModifier
 	now := time.Now()
 	if row.StartedAt == nil {
 		row.StartedAt = &now

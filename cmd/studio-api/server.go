@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -23,6 +26,30 @@ import (
 	"github.com/weftplane/weftplane-studio/internal/store"
 	"github.com/weftplane/weftplane-studio/internal/workflows"
 )
+
+// promptResolver adapts Core's prompt-artifact lookup to composition's
+// publish-time prompt resolution seam without composition importing coreclient.
+type promptResolver struct {
+	client *coreclient.Client
+}
+
+func (p promptResolver) FetchPromptMaterial(ctx context.Context, workspaceID, name, digest string) (composition.PromptMaterial, error) {
+	art, err := p.client.FetchPromptArtifact(ctx, workspaceID, name, digest)
+	if err != nil {
+		if errors.Is(err, coreclient.ErrPieceUnresolvable) {
+			return composition.PromptMaterial{}, fmt.Errorf("%w: %v", composition.ErrPromptUnresolvable, err)
+		}
+		return composition.PromptMaterial{}, fmt.Errorf("%w: %v", composition.ErrPublishUnavailable, err)
+	}
+	mat := composition.PromptMaterial{Description: art.Description}
+	for _, t := range art.Templates {
+		mat.Templates = append(mat.Templates, struct{ Body string }{Body: t.Body})
+	}
+	if art.ModelHints != nil {
+		mat.ModelHints = &struct{ Providers []string }{Providers: append([]string(nil), art.ModelHints.Providers...)}
+	}
+	return mat, nil
+}
 
 // apiDeps carries the module collaborators assembled and fail-fast
 // checked in run(). Policy and judge are nil in the dev posture:
@@ -67,12 +94,20 @@ func apiHandler(cfg config.Config, deps apiDeps, log *slog.Logger) http.Handler 
 	// surface unit tests run store-less and keep the 501 convention for
 	// every /v1 route.
 	if deps.store != nil && deps.auth != nil {
+		var publisher composition.Publisher
+		var resolver composition.PromptResolver
+		if deps.policy != nil {
+			publisher = deps.policy
+			resolver = promptResolver{client: deps.policy}
+		}
 		if err := composition.Register(mux, composition.Deps{
-			Backend: deps.store,
-			Auth:    deps.auth,
-			Policy:  deps.policy,
-			Catalog: deps.policy,
-			Now:     time.Now,
+			Backend:        deps.store,
+			Auth:           deps.auth,
+			Policy:         deps.policy,
+			Catalog:        deps.policy,
+			Publisher:      publisher,
+			PromptResolver: resolver,
+			Now:            time.Now,
 		}); err != nil {
 			panic("composition register: " + err.Error())
 		}

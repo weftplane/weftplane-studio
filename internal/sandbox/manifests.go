@@ -11,9 +11,9 @@ import (
 // API calls — studio renders them for Core's writer exactly as it does
 // the CR itself (D-13).
 
-// The namespace selectors of the §5.7 allowlist. No IP blocks, no DNS
-// wildcards: the two sanctioned egress destinations are platform
-// services with their own authn.
+// The selectors of the §5.7 allowlist. No IP blocks, no DNS wildcards:
+// the two sanctioned egress destinations are platform services with
+// their own authn, and sandbox ingress selects Studio pods by label.
 const (
 	selectorGateway    = "weftplane.io/gateway"
 	selectorLensIngest = "weftplane.io/lens-ingest"
@@ -34,6 +34,7 @@ type podSelector struct {
 
 type networkPolicyPeer struct {
 	NamespaceSelector *podSelector `json:"namespaceSelector,omitempty"`
+	PodSelector       *podSelector `json:"podSelector,omitempty"`
 }
 
 type networkPolicyEgressRule struct {
@@ -98,7 +99,10 @@ func NamespaceManifests(runID, workspace string, res Resources, telemetryIngest 
 			PolicyTypes: []string{"Egress", "Ingress"},
 			Egress:      egress,
 			Ingress: []networkPolicyIngressRule{
-				{From: []networkPolicyPeer{{NamespaceSelector: &podSelector{MatchLabels: map[string]string{selectorStudio: "true"}}}}},
+				{From: []networkPolicyPeer{{
+					NamespaceSelector: &podSelector{},
+					PodSelector:       &podSelector{MatchLabels: map[string]string{selectorStudio: "true"}},
+				}}},
 			},
 		},
 	}

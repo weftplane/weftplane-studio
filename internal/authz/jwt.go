@@ -72,7 +72,15 @@ type Verifier struct {
 	keys  map[string]*ecdsa.PublicKey
 	stamp time.Time
 	cycle chan struct{} // closed when the in-flight refresh lands; nil when idle
+
+	// With no cached snapshot a failed fetch backs off instead of retrying
+	// in a hot loop; lastFail/lastErr are cleared by the next success.
+	failureBackoff time.Duration
+	lastFail       time.Time
+	lastErr        error
 }
+
+const jwksFailureBackoff = time.Second
 
 // VerifierOption adjusts a verifier before first use.
 type VerifierOption func(*Verifier)
@@ -94,10 +102,11 @@ const clockSkew = 30 * time.Second
 // config before this point).
 func NewVerifier(jwksURL, audience string, ttl time.Duration, opts ...VerifierOption) *Verifier {
 	v := &Verifier{
-		jwksURL:  jwksURL,
-		audience: audience,
-		client:   &http.Client{Timeout: 5 * time.Second},
-		ttl:      ttl,
+		jwksURL:        jwksURL,
+		audience:       audience,
+		client:         &http.Client{Timeout: 5 * time.Second},
+		ttl:            ttl,
+		failureBackoff: jwksFailureBackoff,
 	}
 	if jwksURL == "" {
 		// No source (static verifier): every cycle fails and the loaded
@@ -181,8 +190,9 @@ func digest(header, payload string) []byte {
 // one refresh cycle runs per staleness bound — concurrent waiters join
 // the in-flight cycle, the fetch itself runs outside the mutex, and a
 // failed cycle is consumed (the old keys stay authoritative until the
-// next boundary, degraded-fresh). A nil key cache keeps retrying every
-// verify so a transient boot outage cannot wedge verification.
+// next boundary, degraded-fresh). With no snapshot, a failed fetch
+// fails closed and suppresses refetches for failureBackoff, so callers
+// get a prompt error instead of spinning on a dead JWKS source.
 func (v *Verifier) keyFor(ctx context.Context, kid string) (*ecdsa.PublicKey, error) {
 	for {
 		v.mu.Lock()
@@ -195,6 +205,11 @@ func (v *Verifier) keyFor(ctx context.Context, kid string) (*ecdsa.PublicKey, er
 				return nil, fmt.Errorf("authz: unknown kid %q", kid)
 			}
 			return key, nil
+		}
+		if v.keys == nil && v.lastErr != nil && time.Since(v.lastFail) < v.failureBackoff {
+			err := v.lastErr
+			v.mu.Unlock()
+			return nil, fmt.Errorf("authz: jwks unavailable: %w", err)
 		}
 		if v.cycle != nil {
 			done := v.cycle
@@ -216,11 +231,16 @@ func (v *Verifier) keyFor(ctx context.Context, kid string) (*ecdsa.PublicKey, er
 		if err == nil {
 			v.keys = keys
 			v.stamp = time.Now()
+			v.lastFail = time.Time{}
+			v.lastErr = nil
 		} else if v.keys != nil {
 			// Consume the cycle even on failure: the stale snapshot stays
 			// authoritative until the next boundary, so a failing JWKS
 			// source cannot be probed at line rate either.
 			v.stamp = time.Now()
+		} else {
+			v.lastFail = time.Now()
+			v.lastErr = err
 		}
 		v.cycle = nil
 		v.mu.Unlock()

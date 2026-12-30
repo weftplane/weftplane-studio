@@ -36,6 +36,11 @@ const (
 	AnnotationSandbox     = "weftplane.io/sandbox"
 	AnnotationSandboxTrue = "true"
 
+	// AnnotationReleaseDigest carries the C9 candidate identity: the draft
+	// revision content hash before publish, or the released digest after
+	// (D-studio-11, §4.6). The Operator projects it to WP_RELEASE_DIGEST.
+	AnnotationReleaseDigest = "weftplane.release.digest"
+
 	// EgressProfile values (§5.3): the gateway allowlist always; lens
 	// only when telemetry.ingest is set. No other profile exists.
 	EgressGateway     = "gateway"
@@ -69,6 +74,7 @@ var (
 	ErrDefinitionTooLarge   = errors.New("sandbox: definition exceeds the 256 KiB inline limit")
 	ErrDefinitionNotJSON    = errors.New("sandbox: definition is not valid JSON")
 	ErrInvalidDigest        = errors.New("sandbox: definitionDigest is not a sha256 digest")
+	ErrInvalidReleaseDigest = errors.New("sandbox: releaseDigest is not a sha256 digest")
 	ErrDigestMismatch       = errors.New("sandbox: definition does not hash to definitionDigest")
 	ErrInvalidTTL           = errors.New("sandbox: ttl is not within (0, 8h]")
 	ErrInvalidEgressProfile = errors.New("sandbox: egress profile inconsistent with telemetry ingest")

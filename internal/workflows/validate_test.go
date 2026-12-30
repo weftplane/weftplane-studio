@@ -223,6 +223,32 @@ func TestParseDraftRoundTrip(t *testing.T) {
 	}
 }
 
+func TestParseDraftAcceptsYAML(t *testing.T) {
+	raw := []byte(`name: w
+spec:
+  steps:
+    - name: a
+      type: agent
+      agentRef:
+        kind: agent
+        name: x
+        digest: ` + testDigest + `
+`)
+	d, errs := ParseDraft(raw)
+	wantClean(t, errs)
+	if d.Name != "w" || len(d.Spec.Steps) != 1 || d.Spec.Steps[0].AgentRef == nil {
+		t.Fatalf("draft: %+v", d)
+	}
+	if d.Spec.Steps[0].AgentRef.Digest != testDigest {
+		t.Fatalf("digest = %q", d.Spec.Steps[0].AgentRef.Digest)
+	}
+
+	_, errs = ParseDraft([]byte("name: w\nspec:\n  steps: [unterminated\n"))
+	wantCodeAt(t, errs, CodeWorkflowInvalid, "")
+	_, errs = ParseDraft([]byte("name: w\nspec:\n  bogus: 1\n"))
+	wantCodeAt(t, errs, CodeWorkflowInvalid, "/spec/bogus")
+}
+
 func TestShallowCEL(t *testing.T) {
 	cel := ShallowCEL{}
 	for _, ok := range []string{

@@ -91,6 +91,9 @@ func (c *Client) FetchPromptArtifact(ctx context.Context, workspaceID, name, dig
 	if err != nil {
 		return PromptArtifact{}, err
 	}
+	if status == http.StatusNotFound || status == http.StatusGone {
+		return PromptArtifact{}, fmt.Errorf("%w: artifact %s: status %d", ErrPieceUnresolvable, res.ArtifactID, status)
+	}
 	if status != http.StatusOK {
 		return PromptArtifact{}, fmt.Errorf("coreclient: artifact detail %s: status %d: %s", res.ArtifactID, status, truncate(body))
 	}
