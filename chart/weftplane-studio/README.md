@@ -11,13 +11,13 @@ Chart **1.0.3** is published to GHCR
 workflow packages it with `appVersion: 1.0.3`, matching the source chart's
 `appVersion: 1.0.3`, so both the published chart and an install from a checkout
 default to image `ghcr.io/weftplane/weftplane-studio:v1.0.3`. Umbrella chart
-v1.2.4 vendors chart 1.0.2 (disabled by default).
+v1.2.5 vendors chart 1.0.3 (disabled by default).
 
 ## Prerequisites
 
 1. **Database schema + role.** Studio owns exactly the `studio` schema.
    On first boot against a database the bootstrap creates the schema and
-   migrations 0001–0011 create its tables. Migration
+   migrations 0001–0012 create its tables. Migration
    `0001_studio_schema.sql` runs `if not exists (...) create role studio
    nologin` and grants usage on `studio` to that role: if the `studio`
    role does not already exist, the connecting role **must** have
