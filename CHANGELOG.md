@@ -3,6 +3,75 @@
 All notable changes to Weftplane Studio are recorded here. Versions follow the
 chart/appVersion train; dates are UTC.
 
+## [1.0.4] — 2026-12-31
+
+Release train: optional image.digest, fail-closed NetworkPolicy CIDR defaults (databaseCIDR/databaseCIDRs/probeCIDR; catch-alls require explicit databaseAllowAny/probeAllowAny; malformed or non-list CIDRs fail render) with template asserts and a null-safe networkPolicy.enabled guard, documentation truth pass (Core 1.0.10+ inline publish unchanged, Core 1.0.9 workspaceId only, Operator 1.0.5 eval/invoke, umbrella 1.2.6 / Studio chart 1.0.4), and migration to the shared component-release.yml workflow preserving the short-SHA tag. Requires Core v1.0.10+.
+
+### Added
+
+- **Chart image digest support.** Optional `image.digest`
+  (`sha256:<64 lowercase hex>`); when set the chart renders
+  `image.repository@image.digest` and ignores `image.tag`. Malformed values
+  fail render (values schema pattern plus template guard); an empty digest
+  keeps the existing `repository:tag` behavior.
+- **Fail-closed NetworkPolicy CIDR defaults.** `networkPolicy.databaseCIDR`,
+  new `networkPolicy.databaseCIDRs`, and `networkPolicy.probeCIDR` default
+  empty. The Postgres egress ipBlock rule (TCP 5432) renders only when
+  `databaseCIDR` or `databaseCIDRs` is set, and the ops-port kubelet-probe
+  ingress rule only when `probeCIDR` is set (standalone default render stays
+  valid). Catch-all CIDRs require the explicit `databaseAllowAny` /
+  `probeAllowAny` opt-in below and are documented as wide.
+- **Strict NetworkPolicy CIDR validation and catch-all opt-ins.** New
+  boolean `networkPolicy.databaseAllowAny` and
+  `networkPolicy.probeAllowAny` (default `false`) explicitly permit
+  catch-all entries (prefix length 0 for either family — any `<addr>/0`,
+  e.g. `0.0.0.0/0`, `10.0.0.0/0`, or `::/0`) in
+  `databaseCIDR`/`databaseCIDRs` and `probeCIDR`; without the flag a
+  catch-all fails render with a message naming the flag. CIDR values are
+  strictly validated as `<ip>/<prefix>` (IPv4: four decimal octets 0–255,
+  prefix 0–32; IPv6: hex groups 1–4 digits with at most one `::`, exactly 8
+  groups without `::` and fewer than 8 with it, prefix 0–128; no whitespace
+  or zone), and the opt-in flags and `databaseCIDRs` list are type-checked
+  (string `"true"` is rejected). Values schema, values comments, chart and
+  root READMEs, and docs now record strict validation and the explicit
+  catch-all opt-ins. The `chart-template` make target asserts malformed
+  CIDRs, catch-all rejection/opt-in, and non-boolean flags.
+- **Configurable NetworkPolicy platform pod selectors.** New
+  `networkPolicy.corePodLabels`, `gatewayPodLabels`, and `lensPodLabels`
+  maps (defaults `app.kubernetes.io/name: weftplane-core` /
+  `weftplane-gateway` / `weftplane-lens`) drive the Core/Gateway/Lens egress
+  peers in the release namespace and `platformNamespaces`; the umbrella
+  chart sets them to `core` / `gateway` / `lens` for its subchart aliases.
+  Each must be a non-empty map of non-empty string label values; missing/
+  null, empty, or non-map values fail render (fail-closed — an empty
+  `matchLabels` would match every pod in the namespace). Values schema,
+  values comments, chart and root READMEs, and design docs updated.
+  `chart-template` asserts default labels, umbrella alias overrides, and
+  missing/empty/non-map failures.
+
+### Changed
+
+- **NetworkPolicy null guard.** `networkPolicy.enabled` must be a real
+  boolean: a null or non-boolean value fails the render instead of silently
+  dropping the NetworkPolicy.
+- **Docs truth pass.** README, chart README, API reference, design, plan,
+  GA checklist, and air-gap docs now require Core v1.0.10+ for the inline
+  publish path (Core v1.0.9 covers `workspaceId` whoami bindings only),
+  record Operator v1.0.5 `eval/invoke` adapter and Core v1.0.10 / Registry
+  v1.0.3 inline-staging shipment (no longer "release pending"), and align the
+  umbrella reference to v1.2.5 consuming Studio chart 1.0.3 as an OCI
+  dependency published at `oci://ghcr.io/weftplane/weftplane-studio` (not
+  vendored as a tarball in the umbrella repo).
+- **Release workflow:** `.github/workflows/release.yml` is now a thin caller of
+  the shared `component-release.yml` reusable workflow in `weftplane/weftplane`
+  (pinned to `release-actions-v1`), preserving the short-SHA image tag. Each
+  release first waits for a successful `ci.yml` push run on `main` for the
+  tagged commit, then guards the tag against the chart version, keyless
+  cosign-sign the image with SPDX JSON SBOM and SLSA-lite provenance
+  attestations (verified in-workflow), keyless cosign-sign the OCI chart, and
+  create a GitHub release with the chart package attached. Previously published
+  artifacts are not retroactively signed.
+
 ## [1.0.3] — 2026-12-30
 
 ### Added

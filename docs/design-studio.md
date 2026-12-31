@@ -121,6 +121,25 @@ Postgres **schema `studio`** with its own least-privilege role `studio` (S1.4 �
 | K8s RBAC | `secrets: none` (S3.13). The `studio-api` SA has **no** CRD/Secret/ConfigMap verbs; its only mount is its Core service-principal credential via `secretKeyRef` (kubelet-resolved; code never reads the Secret API) |
 | Config | ConfigMap: Core/Gateway endpoints, run limits (§5.6), TTL/budget defaults, redaction ruleset ref, feature flags for post-GA surfaces |
 
+Chart NetworkPolicy (`networkPolicy.enabled`, default true): default-deny
+with fail-closed CIDR defaults. `networkPolicy.probeCIDR` and
+`networkPolicy.databaseCIDR`/`databaseCIDRs` are strictly validated
+`<ip>/<prefix>` values (IPv4 or IPv6; no whitespace or zone); empty omits
+the corresponding rule, and a catch-all entry (prefix length 0 for either
+family, any `<addr>/0`) fails render unless the explicit
+`networkPolicy.probeAllowAny` / `networkPolicy.databaseAllowAny` opt-in is
+`true` (both default `false`). Core/Gateway/Lens egress peers select pods
+by the configurable `networkPolicy.corePodLabels`,
+`networkPolicy.gatewayPodLabels`, and `networkPolicy.lensPodLabels` maps
+(defaults `app.kubernetes.io/name: weftplane-core`, `weftplane-gateway`, and
+`weftplane-lens`) in the release namespace and
+`networkPolicy.platformNamespaces`. Override the maps when those components
+carry other labels — the umbrella chart sets them to `core` / `gateway` /
+`lens` for its subchart aliases. Each map must be a non-empty map of
+non-empty string label values; a missing/null, empty, or non-map value
+fails render (fail-closed — an empty `matchLabels` would match every pod in
+the namespace).
+
 ### 2.6 Internal decomposition of `studio-api`
 
 Single binary, module boundaries enforced by Go package layout — each module owns its tables and none of another's:
@@ -252,7 +271,9 @@ studio-publish-unavailable`.
 version, descriptor, layers}, labels}` to Core's
 `POST /v1/workspaces/{ws}/publishes` with the caller's `Idempotency-Key`
 (default key includes the effective version) and does not send a
-`stagingRef`. Core mediates Registry staging and commit; Studio performs
+`stagingRef`. Core v1.0.10+ is required for this inline publish path (Core
+v1.0.9 covers only `workspaceId` whoami bindings). Core mediates Registry
+staging and commit; Studio performs
 **no Registry writes and no Gate calls of its own** — it is a C1 client like
 the CLI. Core commits synchronously: on `201`/any `2xx` Studio decodes
 `releaseDigest` (falling back to `digest`) and validates it as

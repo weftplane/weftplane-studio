@@ -2,7 +2,11 @@ replicaCount: 2
 
 image:
   repository: ghcr.io/weftplane/weftplane-studio
-  tag: "" # defaults to v-prefixed .Chart.AppVersion
+  # Defaults to v-prefixed .Chart.AppVersion when digest and tag are unset.
+  tag: ""
+  # Optional image digest (sha256:<64 lowercase hex>). When set, renders
+  # repository@digest and ignores tag; malformed values fail render.
+  digest: ""
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
@@ -119,21 +123,53 @@ config:
 
 networkPolicy:
   enabled: true
-  # Egress to the Postgres backend is port-pinned (5432) to this CIDR —
-  # pin it per cluster in production (the default is wide).
-  databaseCIDR: 0.0.0.0/0
+  # Fail-closed CIDR defaults: empty omits the Postgres egress rule entirely
+  # (port 5432). Set an explicit cluster CIDR (or databaseCIDRs list) in
+  # production. Values are strictly validated as <ip>/<prefix> (IPv4 or
+  # IPv6; no whitespace or zone); malformed values fail render. A catch-all
+  # entry (prefix length 0, e.g. 0.0.0.0/0, 10.0.0.0/0, or ::/0) fails
+  # render unless databaseAllowAny is explicitly true — wide, avoid it.
+  databaseCIDR: ""
+  # Optional additional DB CIDRs; each renders its own ipBlock on TCP 5432
+  # and is strictly validated like databaseCIDR. Catch-all entries require
+  # databaseAllowAny: true.
+  databaseCIDRs: []
+  # Explicit opt-in permitting catch-all (prefix length 0) entries in
+  # databaseCIDR / databaseCIDRs. Default false: catch-all DB CIDRs fail
+  # render. Wide — avoid in production.
+  databaseAllowAny: false
   # Source CIDR admitted to the ops port for kubelet probes (probes
-  # originate on the node, outside every namespaceSelector). Placeholder
-  # default — pin the cluster's node/pod CIDR in production.
-  probeCIDR: 10.244.0.0/16
+  # originate on the node, outside every namespaceSelector). Empty omits the
+  # probe ingress rule (fail-closed); set the cluster's node CIDR in prod.
+  # Strictly validated like databaseCIDR; a catch-all (prefix length 0)
+  # fails render unless probeAllowAny is explicitly true.
+  probeCIDR: ""
+  # Explicit opt-in permitting a catch-all probeCIDR (prefix length 0).
+  # Default false: catch-all probe CIDRs fail render. Wide — avoid it.
+  probeAllowAny: false
+  # Pod label selectors for the Core / Gateway / Lens egress peers (applied
+  # in the release namespace and every platformNamespaces entry). Override
+  # these when your install labels those pods differently — for example the
+  # umbrella chart's subchart aliases label them app.kubernetes.io/name:
+  # core / gateway / lens. Each map must be a non-empty map of string label
+  # keys to non-empty string values; missing, empty, or non-map values fail
+  # render (fail-closed: empty matchLabels would match every pod in the
+  # namespace).
+  corePodLabels: {app.kubernetes.io/name: weftplane-core}
+  gatewayPodLabels: {app.kubernetes.io/name: weftplane-gateway}
+  lensPodLabels: {app.kubernetes.io/name: weftplane-lens}
   # Extra ingress sources for the API port (namespace names), e.g. the
   # console or ingress namespace when not co-located.
   allowedPeerNamespaces: []
   # Extra namespaces where Core, Gateway, or Lens pods run. Egress peers
-  # combine kubernetes.io/metadata.name with the component pod label;
-  # the release namespace is always included. SandboxRun namespaces
-  # labeled weftplane.io/sandbox=true are always admitted on TCP 8080
-  # (Service port 80 DNATs to the adapter container port 8080).
+  # combine kubernetes.io/metadata.name with the corresponding pod labels
+  # (corePodLabels / gatewayPodLabels / lensPodLabels, defaults
+  # app.kubernetes.io/name: weftplane-core / weftplane-gateway /
+  # weftplane-lens); the release namespace is always included. Override the
+  # label maps for installs with other labels (e.g. the umbrella aliases
+  # label them core / gateway / lens) so these peers match. SandboxRun
+  # namespaces labeled weftplane.io/sandbox=true are always admitted on TCP
+  # 8080 (Service port 80 DNATs to the adapter container port 8080).
   platformNamespaces: []
 
 resources:

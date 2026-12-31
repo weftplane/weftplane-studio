@@ -3,7 +3,7 @@
 [![release](https://github.com/weftplane/weftplane-studio/actions/workflows/release.yml/badge.svg)](https://github.com/weftplane/weftplane-studio/actions/workflows/release.yml)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![go](https://img.shields.io/badge/go-1.27.5-00ADD8.svg)](go.mod)
-[![release artifacts](https://img.shields.io/badge/GHCR-v1.0.3-informational)](https://github.com/weftplane/weftplane-studio/pkgs/container/weftplane-studio)
+[![release artifacts](https://img.shields.io/badge/GHCR-v1.0.4-informational)](https://github.com/weftplane/weftplane-studio/pkgs/container/weftplane-studio)
 
 **Hero:** Studio turns digest-pinned catalog pieces into reproducible candidate
 agents, lets authors prove them against eval sets in isolated Core-mediated
@@ -17,7 +17,7 @@ eval sets and graders, drive graded evaluation in a Core-mediated `SandboxRun`
 documents.
 
 **Status:** Alpha API surface; release artifacts are published as production
-releases (`v1.0.3`). See [CHANGELOG.md](CHANGELOG.md), the alpha
+releases (`v1.0.4`). See [CHANGELOG.md](CHANGELOG.md), the alpha
 [API reference](docs/api-reference.md), [deprecation policy](docs/deprecation.md),
 and [air-gapped install notes](docs/air-gap.md).
 
@@ -39,7 +39,7 @@ written through Core, then reconciled by the Operator.
   compiles the stored revision into an inline C3 agent artifact (strict
   descriptor plus the instructions layer; prompt refs resolved through Core's
   prompt-artifact lookup). Studio hands that artifact to Core's publish
-  orchestrator (`POST /v1/workspaces/{ws}/publishes` with
+  orchestrator (Core v1.0.10+; `POST /v1/workspaces/{ws}/publishes` with
   `{type: "agent", artifact: {name, version, descriptor, layers}, labels}`;
   no `stagingRef`) with an `Idempotency-Key` that includes the effective
   version. Core mediates Registry staging, the Gate pre-check, and commit;
@@ -74,8 +74,8 @@ written through Core, then reconciled by the Operator.
   `TeardownComplete` while the run is live (TTL expiry). Evaluation runs in
   the candidate's in-sandbox endpoint via JSON-RPC `eval/invoke`; the
   candidate's resolved definition determines its model, and the Operator-side
-  `eval/invoke` adapter is implemented in the Operator tree (release
-  pending). Sandbox composition emits a `SandboxRun`
+  `eval/invoke` adapter is implemented in the Operator tree (shipped in
+  Operator v1.0.5). Sandbox composition emits a `SandboxRun`
   (`agents.weftplane.io/v1alpha1`) with an inline, hash-verified definition
   (≤256 KiB), the C9 `weftplane.release.digest` annotation (candidate revision
   hash or released digest), TTL cap (8 h), egress profiles `gateway` /
@@ -129,12 +129,28 @@ refuses to render when `executor.enabled` is set with `replicaCount != 1`
 - `chart/weftplane-studio` — Helm chart with ServiceAccount `studio` (no
   RBAC rules, `automountServiceAccountToken: false`; the projected Gateway
   token is mounted only when `gateway.url` is set), default-deny
-  NetworkPolicy, and `weftplane.io/studio: "true"` pod labels.
+  NetworkPolicy with fail-closed CIDR defaults (no probe ingress or DB egress
+  rules unless `networkPolicy.probeCIDR` / `networkPolicy.databaseCIDR(s)` are
+  set; CIDRs are strictly validated and catch-all prefix-0 entries require the
+  explicit `networkPolicy.databaseAllowAny` / `networkPolicy.probeAllowAny`
+  opt-ins; Core/Gateway/Lens egress peers select pods by the configurable
+  `networkPolicy.corePodLabels`/`gatewayPodLabels`/`lensPodLabels` maps
+  (defaults `app.kubernetes.io/name: weftplane-core`/`weftplane-gateway`/
+  `weftplane-lens`; the umbrella chart sets `core`/`gateway`/`lens`, and
+  missing/empty/non-map maps fail render), and
+  `weftplane.io/studio: "true"` pod labels.
 
-Tag `v1.0.3` contains chart **1.0.3** with `appVersion: 1.0.3`; because the
+Tag `v1.0.4` contains chart **1.0.4** with `appVersion: 1.0.4`; because the
 image tag defaults to `v` + appVersion, both the checked-in chart and the chart
-published to GHCR default to `ghcr.io/weftplane/weftplane-studio:v1.0.3`.
-Umbrella v1.2.4 vendors chart 1.0.2 (disabled by default).
+published to GHCR default to `ghcr.io/weftplane/weftplane-studio:v1.0.4`.
+Set `image.digest` (`sha256:<64 hex>`) to render `repository@digest` instead
+(takes precedence over `image.tag`; malformed digests fail render).
+Umbrella chart v1.2.6 consumes Studio chart 1.0.4 as an OCI dependency
+(`oci://ghcr.io/weftplane/weftplane-studio`, disabled by default); the Studio
+chart is published as its own OCI artifact and is not vendored as a tarball in
+the umbrella repo.
+
+v1.0.4 adds optional `image.digest` pinning, fail-closed network-policy defaults (`networkPolicy.databaseCIDR`/`databaseCIDRs`/`probeCIDR`; catch-alls require explicit `databaseAllowAny`/`probeAllowAny`; malformed or non-list CIDRs fail render) with a null-safe `networkPolicy.enabled` guard, a documentation truth pass, and migration to the shared `component-release.yml` workflow (preserving the short-SHA tag). It requires **Core v1.0.10+** for the inline publish path.
 
 v1.0.3 aligns inline artifact publish with Core's C3 publish contract (prompt
 refs, descriptor layers/references, `policyPending`), carries
@@ -142,19 +158,26 @@ refs, descriptor layers/references, `policyPending`), carries
 object parsing (`{name}` built-in roles, `{customRoleId}` custom roles →
 `viewer`), adds cross-namespace `networkPolicy.platformNamespaces` egress peers,
 aligns sandbox ingress selectors, and grants the runtime `studio` role access
-to the workflow tables via migration 0012. It requires **Core v1.0.9+**
-(`workspaceId` in whoami bindings) for the workspace-UUID flow. See
-[CHANGELOG.md](CHANGELOG.md).
+to the workflow tables via migration 0012. It requires **Core v1.0.10+** for
+the inline publish path (`POST /v1/workspaces/{ws}/publishes` with inline
+`artifact`, no `stagingRef`); Core v1.0.9 covers only `workspaceId` bindings
+in `/v1/whoami` for the workspace-UUID flow. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Deploying
 
 Install from GHCR with
-`helm install weftplane-studio oci://ghcr.io/weftplane/weftplane-studio --version 1.0.3`,
+`helm install weftplane-studio oci://ghcr.io/weftplane/weftplane-studio --version 1.0.4`,
 or from `chart/weftplane-studio`. See
 [chart/weftplane-studio/README.md](chart/weftplane-studio/README.md) for
 prerequisites (database schema/role, TLS/DB/service-principal Secrets,
 required `core.url`, projected Gateway token when `gateway.url` is set, and
-executor prerequisites). Commonly set environment variables (defaults from
+executor prerequisites). The `weftplane-studio` image and OCI chart are keyless
+cosign-signed; images carry SPDX JSON SBOM and SLSA-lite provenance attestations
+(verified in-workflow), and each release creates a GitHub release with the chart
+package attached (shared `component-release.yml` workflow in
+`weftplane/weftplane`, which requires a successful `ci.yml` push run on `main`
+for the tagged commit before publishing). Commonly set environment variables
+(defaults from
 `internal/config/config.go`):
 
 | Variable | Default | Purpose |
@@ -186,12 +209,15 @@ make test
 #    Secrets: database DSN, TLS cert/key, Core service principal; plus the
 #    projected Gateway token when gateway.url is set).
 helm install weftplane-studio \
-  oci://ghcr.io/weftplane/weftplane-studio --version 1.0.3 \
+  oci://ghcr.io/weftplane/weftplane-studio --version 1.0.4 \
   --set database.existingSecret=studio-db \
   --set tls.existingSecret=studio-tls \
   --set core.url=https://weftplane-core:8443 \
   --set core.servicePrincipal.existingSecret=studio-sp
 ```
+
+To pin the image by digest, add `--set image.digest=sha256:<64 hex>` (renders
+`repository@digest` and overrides `image.tag`).
 
 Open the Studio UI from the API service, sign in through Core, and use the
 **Catalog**, **Workflows**, **Eval sets**, and **Runs** views. The UI serves

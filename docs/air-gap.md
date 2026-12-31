@@ -10,10 +10,16 @@ lookups at runtime** (plan-studio §3, supply-chain requirements).
   `latest`. Every image digest is keyless cosign-signed and carries SPDX SBOM
   and SLSA-lite provenance attestations.
 - Charts are published as OCI artifacts on the same repository (bare-semver
-  tag convention). The chart references the image by tag; pin by digest in an
-  air-gapped mirror.
+  tag convention), are keyless cosign-signed, and are attached to the GitHub
+  release. Images and charts are produced by the shared `component-release.yml`
+  workflow in `weftplane/weftplane`, invoked by `.github/workflows/release.yml`.
+  The chart references the image by tag by default; set
+  `image.digest` (`sha256:<64 lowercase hex>`) to render
+  `image.repository@image.digest` instead (overrides `image.tag`; malformed
+  digests fail render). Pin by digest in an air-gapped mirror.
 - Mirror the image and OCI chart into the local registry, then install with
-  `--set image.repository=<mirror>/weftplane-studio --set image.tag=<digest-or-tag>`.
+  `--set image.repository=<mirror>/weftplane-studio --set image.digest=sha256:<64 hex>`
+  (or `--set image.tag=<tag>`).
 
 ## Runtime dependencies
 
@@ -23,7 +29,7 @@ calls to the public internet. It expects only cluster-local dependencies:
 
 | Dependency | Purpose | Air-gap note |
 |---|---|---|
-| Core C1 | authn/JWKS, catalog/publish/sandbox proxies | Cluster-local URL; JWKS fetched from Core; publish handoff posts the inline C3 artifact to Core's `/publishes` route (Core mediates Registry staging) |
+| Core C1 | authn/JWKS, catalog/publish/sandbox proxies | Cluster-local URL; JWKS fetched from Core; publish handoff posts the inline C3 artifact to Core's `/publishes` route (Core v1.0.10+ required; Core mediates Registry staging) |
 | Gateway C8 | token exchange, budget registration, judge infer | Cluster-local; only when `gateway.url` is set |
 | Postgres | `studio` schema | Cluster-local / in-cluster database |
 | Lens C9 | optional trace comparison | Not required; comparison views degrade gracefully |

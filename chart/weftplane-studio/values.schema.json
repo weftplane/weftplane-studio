@@ -2,6 +2,15 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "properties": {
+    "image": {
+      "type": "object",
+      "properties": {
+        "digest": {
+          "type": "string",
+          "pattern": "^(|sha256:[a-f0-9]{64})$"
+        }
+      }
+    },
     "config": {
       "type": "object",
       "properties": {
@@ -43,6 +52,74 @@
               "enum": [""]
             }
           ]
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "databaseCIDR": {
+          "type": "string",
+          "description": "Postgres egress CIDR (TCP 5432), strictly validated as <ip>/<prefix> (IPv4 or IPv6; no whitespace or zone). Empty omits the rule (fail-closed). A catch-all entry (prefix length 0, e.g. 0.0.0.0/0 or ::/0) requires databaseAllowAny: true."
+        },
+        "databaseCIDRs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional additional Postgres egress CIDRs (TCP 5432); each item is strictly validated like databaseCIDR. Catch-all entries (prefix length 0) require databaseAllowAny: true."
+        },
+        "databaseAllowAny": {
+          "type": "boolean",
+          "description": "Explicit opt-in permitting catch-all (prefix length 0, e.g. 0.0.0.0/0, 10.0.0.0/0, or ::/0) entries in databaseCIDR/databaseCIDRs. Default false rejects them with a render failure naming this flag; wide, avoid in production."
+        },
+        "probeCIDR": {
+          "type": "string",
+          "description": "Source CIDR admitted to the ops port for kubelet probes, strictly validated as <ip>/<prefix> (IPv4 or IPv6; no whitespace or zone). Empty omits the rule (fail-closed). A catch-all entry (prefix length 0, e.g. 0.0.0.0/0 or ::/0) requires probeAllowAny: true."
+        },
+        "probeAllowAny": {
+          "type": "boolean",
+          "description": "Explicit opt-in permitting a catch-all (prefix length 0, e.g. 0.0.0.0/0 or ::/0) probeCIDR. Default false rejects it with a render failure naming this flag; wide, avoid in production."
+        },
+        "corePodLabels": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Pod label selector matched by the Core egress peer (release namespace and platformNamespaces), e.g. {\"app.kubernetes.io/name\":\"weftplane-core\"}. Must be a non-empty map of non-empty string label values; empty/missing/non-map values fail render (fail-closed). Override with {\"app.kubernetes.io/name\":\"core\"} for umbrella-aliased installs."
+        },
+        "gatewayPodLabels": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Pod label selector matched by the Gateway egress peer (release namespace and platformNamespaces), e.g. {\"app.kubernetes.io/name\":\"weftplane-gateway\"}. Must be a non-empty map of non-empty string label values; empty/missing/non-map values fail render (fail-closed). Override with {\"app.kubernetes.io/name\":\"gateway\"} for umbrella-aliased installs."
+        },
+        "lensPodLabels": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Pod label selector matched by the Lens egress peer (release namespace and platformNamespaces), e.g. {\"app.kubernetes.io/name\":\"weftplane-lens\"}. Must be a non-empty map of non-empty string label values; empty/missing/non-map values fail render (fail-closed). Override with {\"app.kubernetes.io/name\":\"lens\"} for umbrella-aliased installs."
+        },
+        "allowedPeerNamespaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "platformNamespaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Extra namespaces where Core/Gateway/Lens pods run. Egress peers match pods selected by corePodLabels / gatewayPodLabels / lensPodLabels (defaults app.kubernetes.io/name: weftplane-core / weftplane-gateway / weftplane-lens) in the release namespace and these namespaces; override those maps when those pods carry different labels (e.g. the umbrella aliases label them core / gateway / lens)."
         }
       }
     }

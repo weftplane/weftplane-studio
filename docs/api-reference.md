@@ -103,8 +103,10 @@ prompt resolver is `503 studio-publish-unavailable`.
 Studio posts `{type: "agent", artifact: {name, version, descriptor, layers},
 labels}` (no `stagingRef`) to Core's `POST /v1/workspaces/{ws}/publishes` with
 an `Idempotency-Key` (default key includes the effective version). Core
-mediates Registry staging, the Gate pre-check, and commit; Studio performs no
-Registry writes and no Gate calls itself.
+v1.0.10+ is required for this inline publish path (Core v1.0.9 covers only
+`workspaceId` whoami bindings). Core mediates Registry staging, the Gate
+pre-check, and commit; Studio performs no Registry writes and no Gate calls
+itself.
 
 Outcomes:
 
@@ -146,8 +148,8 @@ each case, `studio-api` sends a JSON-RPC 2.0 `eval/invoke` request to the
 candidate's in-sandbox endpoint (`http://sbx-<runId>.wp-sbx-<runId>.svc`).
 There is no eval model setting; the candidate's resolved definition determines
 its own model. The Operator-side `eval/invoke` adapter is implemented in the
-Operator tree; its release is pending. Tool calls observed in the session are
-recorded and graded by `tool-sequence`.
+Operator tree and shipped in Operator v1.0.5. Tool calls observed in the
+session are recorded and graded by `tool-sequence`.
 
 ## Workflows
 
@@ -160,4 +162,6 @@ alpha: no execution/controller path exists, and the UI has no run button.
 ## Ops surface
 
 Unauthenticated `GET /healthz`, `GET /readyz`, `GET /metrics` on port 8082.
-The ops port is restricted to probes by the chart's NetworkPolicy.
+The ops port is restricted to probes by the chart's NetworkPolicy
+(`networkPolicy.probeCIDR`, a strictly validated CIDR; a catch-all prefix-0
+source requires the explicit `networkPolicy.probeAllowAny: true` opt-in).

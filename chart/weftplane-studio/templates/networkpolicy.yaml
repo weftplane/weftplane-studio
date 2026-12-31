@@ -1,21 +1,107 @@
 {{- /* Default-deny with the studio allowlist: ingress is the API port
-from the release namespace (+ allowedPeerNamespaces) and the ops port
-for the kubelet probes, scoped to networkPolicy.probeCIDR (probes
-originate on the node, outside every namespaceSelector). Egress is
-cluster DNS, the platform services studio is a client of (Core C1,
-Gateway C8, Lens ingest), SandboxRun eval/invoke endpoints, and the
-Postgres backend. Core/Gateway/Lens
-are matched by pod label in the release namespace plus
+from the release namespace (+ allowedPeerNamespaces) and — only when
+networkPolicy.probeCIDR is set — the ops port for kubelet probes (probes
+originate on the node, outside every namespaceSelector; empty CIDR omits
+the rule, fail-closed). Egress is cluster DNS, the platform services
+studio is a client of (Core C1, Gateway C8, Lens ingest), SandboxRun
+eval/invoke endpoints, and — only when networkPolicy.databaseCIDR or
+networkPolicy.databaseCIDRs is set — the Postgres backend. Core/Gateway/Lens
+are matched by the configurable pod-label maps networkPolicy.corePodLabels /
+gatewayPodLabels / lensPodLabels (defaults app.kubernetes.io/name:
+weftplane-core / weftplane-gateway / weftplane-lens; the umbrella chart
+overrides them to core / gateway / lens) in the release namespace plus
 networkPolicy.platformNamespaces (ANDed namespace + pod selectors, one
 peer per namespace) rather than a port list: their surfaces are
 multi-leg and pod-port lists rot (post-DNAT matching surfaces the
-backing pod's port, not 443). Set platformNamespaces when those
-services run in other namespaces. SandboxRun namespaces are matched by
-the Operator's weftplane.io/sandbox=true namespace label on TCP 8080:
-the in-sandbox Service port 80 DNATs to adapter container port 8080, so
-the post-DNAT policy sees 8080. The database egress is port-pinned to
-networkPolicy.databaseCIDR — pin the CIDR per cluster in production. */}}
+backing pod's port, not 443). Each label map must be a non-empty map of
+string label keys to non-empty string values; missing, empty, or non-map
+values fail render (fail-closed — empty matchLabels would match every pod
+in the namespace). Set platformNamespaces when those services run in other
+namespaces.
+SandboxRun
+namespaces are matched by the Operator's weftplane.io/sandbox=true
+namespace label on TCP 8080: the in-sandbox Service port 80 DNATs to
+adapter container port 8080, so the post-DNAT policy sees 8080. CIDRs are
+strictly validated (<ipv4|ipv6>/<prefix>, no whitespace or zone); malformed
+values fail render. The database egress is port-pinned to
+networkPolicy.databaseCIDR/databaseCIDRs — set explicit cluster CIDRs in
+production; a catch-all entry (prefix length 0, e.g. 0.0.0.0/0 or ::/0)
+fails render unless networkPolicy.databaseAllowAny=true, and a catch-all
+probeCIDR fails render unless networkPolicy.probeAllowAny=true. */}}
+{{- if not (kindIs "bool" .Values.networkPolicy.enabled) }}
+{{- fail (printf "weftplane-studio: networkPolicy.enabled must be a boolean (true/false), got %s" (kindOf .Values.networkPolicy.enabled)) }}
+{{- end }}
 {{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+{{- $corePodLabels := $np.corePodLabels }}
+{{- $gatewayPodLabels := $np.gatewayPodLabels }}
+{{- $lensPodLabels := $np.lensPodLabels }}
+{{- range $name, $labels := dict "networkPolicy.corePodLabels" $corePodLabels "networkPolicy.gatewayPodLabels" $gatewayPodLabels "networkPolicy.lensPodLabels" $lensPodLabels }}
+{{- if not (kindIs "map" $labels) }}
+{{- fail (printf "%s must be a map of pod label selectors, got %s" $name (kindOf $labels)) }}
+{{- end }}
+{{- if eq (len $labels) 0 }}
+{{- fail (printf "%s must not be empty: an empty matchLabels would match every pod in the namespace" $name) }}
+{{- end }}
+{{- range $k, $v := $labels }}
+{{- if or (not (kindIs "string" $k)) (not (kindIs "string" $v)) (not $k) (not $v) }}
+{{- fail (printf "%s must map non-empty string label keys to non-empty string values (got %q: %v)" $name $k $v) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $databaseAllowAny := false }}
+{{- if hasKey $np "databaseAllowAny" }}
+{{- if kindIs "bool" $np.databaseAllowAny }}
+{{- $databaseAllowAny = $np.databaseAllowAny }}
+{{- else }}
+{{- fail "networkPolicy.databaseAllowAny must be a boolean (true or false), not a string or other type" }}
+{{- end }}
+{{- end }}
+{{- $probeAllowAny := false }}
+{{- if hasKey $np "probeAllowAny" }}
+{{- if kindIs "bool" $np.probeAllowAny }}
+{{- $probeAllowAny = $np.probeAllowAny }}
+{{- else }}
+{{- fail "networkPolicy.probeAllowAny must be a boolean (true or false), not a string or other type" }}
+{{- end }}
+{{- end }}
+{{- $probeCIDR := "" }}
+{{- if hasKey $np "probeCIDR" }}
+{{- if kindIs "string" $np.probeCIDR }}
+{{- $probeCIDR = $np.probeCIDR }}
+{{- else if not (kindIs "invalid" $np.probeCIDR) }}
+{{- fail "networkPolicy.probeCIDR must be a CIDR string (<ip>/<prefix>)" }}
+{{- end }}
+{{- end }}
+{{- $databaseCIDR := "" }}
+{{- if hasKey $np "databaseCIDR" }}
+{{- if kindIs "string" $np.databaseCIDR }}
+{{- $databaseCIDR = $np.databaseCIDR }}
+{{- else if not (kindIs "invalid" $np.databaseCIDR) }}
+{{- fail "networkPolicy.databaseCIDR must be a CIDR string (<ip>/<prefix>)" }}
+{{- end }}
+{{- end }}
+{{- if not (kindIs "slice" $np.databaseCIDRs) }}
+{{- fail "networkPolicy.databaseCIDRs must be a list of CIDR strings" }}
+{{- end }}
+{{- $databaseCIDRs := list }}
+{{- if $databaseCIDR }}
+{{- include "weftplane-studio.validateCIDR" (dict "cidr" $databaseCIDR "field" "networkPolicy.databaseCIDR" "allowCatchAll" $databaseAllowAny "flag" "networkPolicy.databaseAllowAny") }}
+{{- $databaseCIDRs = append $databaseCIDRs $databaseCIDR }}
+{{- end }}
+{{- range $i, $entry := $np.databaseCIDRs }}
+{{- if not (kindIs "string" $entry) }}
+{{- fail (printf "networkPolicy.databaseCIDRs[%d] must be a CIDR string (<ip>/<prefix>)" $i) }}
+{{- end }}
+{{- if $entry }}
+{{- include "weftplane-studio.validateCIDR" (dict "cidr" $entry "field" (printf "networkPolicy.databaseCIDRs[%d]" $i) "allowCatchAll" $databaseAllowAny "flag" "networkPolicy.databaseAllowAny") }}
+{{- $databaseCIDRs = append $databaseCIDRs $entry }}
+{{- end }}
+{{- end }}
+{{- $databaseCIDRs = $databaseCIDRs | uniq }}
+{{- if $probeCIDR }}
+{{- include "weftplane-studio.validateCIDR" (dict "cidr" $probeCIDR "field" "networkPolicy.probeCIDR" "allowCatchAll" $probeAllowAny "flag" "networkPolicy.probeAllowAny") }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -42,20 +128,27 @@ spec:
         - protocol: TCP
           port: {{ .Values.apiPort }}
     {{- /* Kubelet probes come from the node (host-network), outside every
-    namespaceSelector: the ops port is admitted from probeCIDR only. The
-    default is a placeholder — pin the node/pod CIDR per cluster; never
-    widen it to 0.0.0.0/0. */}}
+    namespaceSelector: the ops port is admitted only when probeCIDR is set
+    (empty = fail-closed). Pin the node/pod CIDR per cluster; a catch-all
+    CIDR (prefix length 0, e.g. 0.0.0.0/0 or ::/0) requires the explicit
+    networkPolicy.probeAllowAny=true opt-in and is wide. */}}
+    {{- if $probeCIDR }}
     - from:
         - ipBlock:
-            cidr: {{ .Values.networkPolicy.probeCIDR }}
+            cidr: {{ $probeCIDR | quote }}
       ports:
         - protocol: TCP
           port: {{ .Values.opsPort }}
+    {{- end }}
   egress:
     {{- /* Platform services studio calls directly (C1 Core, C8 Gateway,
-    C9 lens-ingest). Pod-scoped, any port, in the release namespace and
-    any platformNamespaces: namespaceSelector and podSelector in one
-    peer are ANDed; one peer per namespace keeps matchLabels exact. */}}
+    C9 lens-ingest). Pod-scoped by the configurable corePodLabels /
+    gatewayPodLabels / lensPodLabels maps (defaults app.kubernetes.io/name:
+    weftplane-core / weftplane-gateway / weftplane-lens; the umbrella chart
+    overrides them to core / gateway / lens), any port, in the release
+    namespace and any platformNamespaces: namespaceSelector and podSelector
+    in one peer are ANDed; one peer per namespace keeps matchLabels exact.
+    Each map is validated non-empty (missing/empty/non-map fails render). */}}
     {{- $platformNamespaces := list .Release.Namespace }}
     {{- range .Values.networkPolicy.platformNamespaces }}
       {{- if and . (ne . $.Release.Namespace) }}
@@ -70,7 +163,7 @@ spec:
               kubernetes.io/metadata.name: {{ . | quote }}
           podSelector:
             matchLabels:
-              app.kubernetes.io/name: weftplane-core
+              {{- toYaml $corePodLabels | nindent 14 }}
         {{- end }}
     - to:
         {{- range $platformNamespaces }}
@@ -79,7 +172,7 @@ spec:
               kubernetes.io/metadata.name: {{ . | quote }}
           podSelector:
             matchLabels:
-              app.kubernetes.io/name: weftplane-gateway
+              {{- toYaml $gatewayPodLabels | nindent 14 }}
         {{- end }}
     - to:
         {{- range $platformNamespaces }}
@@ -88,7 +181,7 @@ spec:
               kubernetes.io/metadata.name: {{ . | quote }}
           podSelector:
             matchLabels:
-              app.kubernetes.io/name: weftplane-lens
+              {{- toYaml $lensPodLabels | nindent 14 }}
         {{- end }}
     {{- /* SandboxRun eval/invoke: Operator labels wp-sbx-* namespaces
     weftplane.io/sandbox=true; the Service port 80 DNATs to container
@@ -112,10 +205,14 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+    {{- if $databaseCIDRs }}
     - to:
+        {{- range $databaseCIDRs }}
         - ipBlock:
-            cidr: {{ .Values.networkPolicy.databaseCIDR }}
+            cidr: {{ . | quote }}
+        {{- end }}
       ports:
         - protocol: TCP
           port: 5432
+    {{- end }}
 {{- end }}
